@@ -127,6 +127,7 @@ impl AudioRec {
         let (stop_tx, stop_rx) = channel::<()>();
         let ctl = std::thread::spawn(move || {
             let host = cpal::default_host();
+            let t0 = Instant::now();
             let mut streams: Vec<Stream> = Vec::new();
             let mut writers: Vec<(String, JoinHandle<Option<WriterOut>>)> = Vec::new();
             let mut errors: Vec<(String, String)> = Vec::new();
@@ -145,12 +146,13 @@ impl AudioRec {
                     writers.push(("mic".into(), std::thread::spawn(move || writer(rx, path, ch, rate, m, l))));
                     build(&d, cfg, tx)
                 }) {
-                    Ok(s) => streams.push(s),
+                    Ok(s) => { crate::diag::log(&format!("audio: microphone opened after {} ms", t0.elapsed().as_millis())); streams.push(s) }
                     Err(e) => errors.push(("mic".into(), e.to_string())),
                 }
             }
             if spec.system && cfg!(windows) {
                 match host.default_output_device().ok_or_else(|| anyhow!("no speakers found")).and_then(|d| {
+                    crate::diag::log(&format!("audio: listening to speakers '{}'", d.name().unwrap_or_default()));
                     let cfg = d.default_output_config()?;
                     let (tx, rx) = channel();
                     let path = dir.join(format!("seg{seg}_sys.wav"));
@@ -159,7 +161,7 @@ impl AudioRec {
                     writers.push(("sys".into(), std::thread::spawn(move || writer(rx, path, ch, rate, m, l))));
                     build(&d, cfg, tx) // an input stream on an output device = WASAPI loopback
                 }) {
-                    Ok(s) => streams.push(s),
+                    Ok(s) => { crate::diag::log(&format!("audio: system sound opened after {} ms", t0.elapsed().as_millis())); streams.push(s) }
                     Err(e) => errors.push(("sys".into(), e.to_string())),
                 }
             }

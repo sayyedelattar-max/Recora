@@ -316,6 +316,9 @@ impl Session {
             seg.mic_offset = off(&r.mic);
             seg.sys_offset = off(&r.sys);
             crate::diag::log(&format!("timing: first picture {lead:.2}s after start, mic starts at {:.2}s (has={}), system sound starts at {:.2}s (has={})", seg.mic_offset, r.mic.is_some(), seg.sys_offset, r.sys.is_some()));
+            if r.sys.is_some() && seg.sys_offset > 3.0 {
+                self.notes.push(format!("No sound from the computer was received for the first {:.0} s. That is normal if nothing was playing, but if something was, the sound may be going to a different output than Windows' default speakers.", seg.sys_offset));
+            }
             if r.mic.is_some() && seg.mic_offset > 1.5 {
                 self.notes.push(format!("The microphone began delivering sound {:.0} s after the recording started, so the first seconds have no voice. Check the microphone in Windows sound settings.", seg.mic_offset));
             }
