@@ -257,13 +257,6 @@ fn do_start(app: &AppHandle) -> R<()> {
             let _ = w.hide();
         }
     }
-    for n in (1..=s.countdown).rev() {
-        let _ = app.emit("rec:countdown", n);
-        std::thread::sleep(Duration::from_secs(1));
-        if phase(app) != "countdown" {
-            return Ok(()); // cancelled
-        }
-    }
     let tmp = out_dir.join(".recora").join("tmp").join(chrono::Local::now().format("%H%M%S").to_string());
     let aspec = if s.mic || s.system_audio {
         Some(audio::AudioSpec { mic: s.mic, mic_device: s.mic_device.clone(), system: s.system_audio })
@@ -274,6 +267,15 @@ fn do_start(app: &AppHandle) -> R<()> {
         Ok(x) => x,
         Err(e) => return fail(app, e2s(e)),
     };
+    session.warm_audio(); // microphone and speakers start listening while the countdown runs
+    for n in (1..=s.countdown).rev() {
+        let _ = app.emit("rec:countdown", n);
+        std::thread::sleep(Duration::from_secs(1));
+        if phase(app) != "countdown" {
+            session.discard();
+            return Ok(()); // cancelled
+        }
+    }
     if let Err(e) = session.start_segment() {
         session.discard();
         return fail(app, format!("Could not start capturing: {e}"));

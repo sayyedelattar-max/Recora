@@ -192,6 +192,8 @@ pub struct Session {
     pub levels: audio::Levels,
     pub notes: Vec<String>,
     cursor: Option<cursor::Tracker>,
+    /// sound devices opened during the countdown so they are already running when the picture starts
+    warm: Option<audio::AudioRec>,
     cursor_log: Vec<[f32; 4]>,
 }
 
@@ -210,8 +212,27 @@ impl Session {
             levels: audio::Levels::new(),
             notes: vec![],
             cursor: None,
+            warm: None,
             cursor_log: vec![],
         })
+    }
+
+    /// Opens the microphone / system-sound streams now (during the countdown). Sound that arrives before the picture
+    /// starts is trimmed away when the recording is put together.
+    pub fn warm_audio(&mut self) {
+        if self.warm.is_some() || self.active.is_some() || !self.segs.is_empty() {
+            return;
+        }
+        if let Some(a) = self.audio.as_ref() {
+            self.warm = Some(audio::AudioRec::start(
+                audio::AudioSpec { mic: a.mic, mic_device: a.mic_device.clone(), system: a.system },
+                self.dir.clone(),
+                0,
+                self.mic_muted.clone(),
+                self.sys_muted.clone(),
+                self.levels.clone(),
+            ));
+        }
     }
 
     pub fn is_active(&self) -> bool {
@@ -225,7 +246,8 @@ impl Session {
         let n = self.segs.len();
         let video = self.dir.join(format!("seg{n}.mp4"));
         let t_start = Instant::now();
-        let audio = self.audio.as_ref().map(|a| {
+        let warm = self.warm.take().filter(|_| n == 0);
+        let audio = warm.or_else(|| self.audio.as_ref().map(|a| {
             audio::AudioRec::start(
                 audio::AudioSpec { mic: a.mic, mic_device: a.mic_device.clone(), system: a.system },
                 self.dir.clone(),
@@ -234,7 +256,7 @@ impl Session {
                 self.sys_muted.clone(),
                 self.levels.clone(),
             )
-        });
+        }));
         if self.cursor.is_none() {
             let (o, sz) = (self.spec.origin, self.spec.size);
             let area: cursor::Area = match &self.spec.source {
@@ -354,6 +376,9 @@ impl Session {
     }
 
     pub fn discard(mut self) {
+        if let Some(w) = self.warm.take() {
+            let _ = w.stop();
+        }
         let _ = self.end_segment();
         let _ = std::fs::remove_dir_all(&self.dir);
     }
@@ -458,5 +483,19 @@ mod tests {
         let rep = mux::finalize(&[seg], &dir, &out).unwrap();
         assert!((rep.duration - 6.0).abs() < 0.3, "duration {}", rep.duration);
         assert!(mean_db(&out, 0.2, 1.0) > -40.0, "the first second must have the voice");
+    }
+
+    #[test]
+    fn sound_recorded_before_the_picture_is_trimmed_off() {
+        let dir = std::env::temp_dir().join("recora_t6");
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        ffmpeg::run(&["-f", "lavfi", "-i", "testsrc2=size=320x180:rate=30:duration=4", "-c:v", "libx264", "-pix_fmt", "yuv420p", dir.join("v.mp4").to_str().unwrap()]).unwrap();
+        // 2 s of quiet (the countdown), then the tone starts exactly when the picture does
+        ffmpeg::run(&["-f", "lavfi", "-i", "anullsrc=r=48000:cl=mono:d=2", "-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000:duration=4", "-filter_complex", "[0:a][1:a]concat=n=2:v=0:a=1", dir.join("mic.wav").to_str().unwrap()]).unwrap();
+        let seg = Seg { video: dir.join("v.mp4"), mic: Some(dir.join("mic.wav")), sys: None, mic_offset: -2.0, sys_offset: 0.0, lead: 0.0, wall: 4.0, frames: 120 };
+        let out = dir.join("final.mp4");
+        mux::finalize(&[seg], &dir, &out).unwrap();
+        assert!(mean_db(&out, 0.1, 0.8) > -40.0, "the tone must be heard from the first second");
     }
 }

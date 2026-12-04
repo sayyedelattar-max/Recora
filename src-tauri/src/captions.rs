@@ -184,6 +184,56 @@ fn progress_pct(line: &str) -> Option<u32> {
 }
 
 /// Speech to words. `lang` is a code such as "ar" or "en", or "auto".
+/// Level of each 20 ms frame in dB, and the level that counts as speech (the quiet floor plus a margin).
+fn levels(samples: &[i16]) -> (Vec<f32>, f32) {
+    let db: Vec<f32> = samples.chunks(320).filter(|c| c.len() == 320).map(|c| {
+        let e = c.iter().map(|v| { let x = *v as f32 / 32768.0; x * x }).sum::<f32>() / c.len() as f32;
+        10.0 * (e + 1e-10).log10()
+    }).collect();
+    let mut sorted = db.clone();
+    sorted.sort_by(|a, b| a.partial_cmp(b).unwrap());
+    let floor = sorted.get(sorted.len() / 10).copied().unwrap_or(-90.0);
+    (db, (floor + 12.0).max(-55.0))
+}
+
+/// Seconds of quiet before the first real speech (0 if speech starts within a second).
+/// Whisper's timing drifts after a long silence, so the silence is cut before listening and added back after.
+pub fn leading_silence(samples: &[i16]) -> f64 {
+    let (db, thr) = levels(samples);
+    let need = 8;
+    let mut run = 0;
+    for (i, v) in db.iter().enumerate() {
+        if *v > thr { run += 1; if run >= need { let start = (i + 1 - need) as f64 * 0.02; return if start > 1.0 { start - 0.5 } else { 0.0 }; } } else { run = 0; }
+    }
+    0.0
+}
+
+/// A word that Whisper stretched over a pause is pulled in to where the sound really is.
+pub fn tighten(words: &mut [Word], samples: &[i16]) {
+    let (db, thr) = levels(samples);
+    for w in words.iter_mut() {
+        let chars = w.w.chars().count() as f64;
+        if w.e - w.s <= 0.5 + 0.13 * chars { continue; }
+        let (a, b) = ((w.s / 0.02) as usize, ((w.e / 0.02) as usize).min(db.len()));
+        if a + 2 >= b { continue; }
+        if let Some(i) = (a..b - 1).find(|&i| db[i] > thr && db[i + 1] > thr) {
+            let ns = (i as f64 * 0.02 - 0.04).max(w.s);
+            if w.e - ns >= 0.12 { w.s = ns; }
+        }
+    }
+}
+
+fn read_wav(p: &Path) -> Vec<i16> {
+    hound::WavReader::open(p).map(|mut r| r.samples::<i16>().flatten().collect()).unwrap_or_default()
+}
+
+fn write_wav(p: &Path, s: &[i16]) -> Result<()> {
+    let mut w = hound::WavWriter::create(p, hound::WavSpec { channels: 1, sample_rate: 16000, bits_per_sample: 16, sample_format: hound::SampleFormat::Int })?;
+    for v in s { w.write_sample(*v)?; }
+    w.finalize()?;
+    Ok(())
+}
+
 pub fn transcribe(src: &Path, model_file: &Path, lang: &str, progress: &dyn Fn(u32)) -> Result<Vec<Word>> {
     let exe = engine().ok_or_else(|| anyhow!("The captions engine is missing from this installation."))?;
     if !model_file.exists() {
@@ -196,6 +246,10 @@ pub fn transcribe(src: &Path, model_file: &Path, lang: &str, progress: &dyn Fn(u
     // 16 kHz mono; only the speech band is kept and quiet speech is levelled up. No noise remover: it damages speech more than it helps.
     ffmpeg::run(&[std::ffi::OsString::from("-i"), src.into(), "-vn".into(), "-ac".into(), "1".into(), "-ar".into(), "16000".into(), "-af".into(), "highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15".into(), "-c:a".into(), "pcm_s16le".into(), wav.clone().into()])
         .map_err(|_| anyhow!("This recording has no sound to turn into captions."))?;
+    let samples = read_wav(&wav);
+    let lead = leading_silence(&samples);
+    let heard = if lead > 0.0 { samples[((lead * 16000.0) as usize).min(samples.len())..].to_vec() } else { samples.clone() };
+    if lead > 0.0 { write_wav(&wav, &heard)?; }
     let base = tmp.join("out");
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).clamp(2, 8);
     let mut c = Command::new(&exe);
@@ -252,7 +306,9 @@ pub fn transcribe(src: &Path, model_file: &Path, lang: &str, progress: &dyn Fn(u
     if !status.success() {
         return Err(anyhow!("The captions engine stopped: {}", tail.last().cloned().unwrap_or_default()));
     }
-    let words = parse_words(&json.map_err(|_| anyhow!("The captions engine produced no result."))?)?;
+    let mut words = parse_words(&json.map_err(|_| anyhow!("The captions engine produced no result."))?)?;
+    tighten(&mut words, &heard);
+    for w in words.iter_mut() { w.s += lead; w.e += lead; }
     progress(100);
     Ok(words)
 }
@@ -260,6 +316,30 @@ pub fn transcribe(src: &Path, model_file: &Path, lang: &str, progress: &dyn Fn(u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn tone(secs: f64, amp: f32) -> Vec<i16> {
+        (0..(secs * 16000.0) as usize).map(|i| ((i as f32 * 0.2).sin() * amp * 32767.0) as i16).collect()
+    }
+
+    #[test]
+    fn finds_where_speech_really_starts() {
+        let mut s: Vec<i16> = (0..16000 * 6).map(|i| ((i * 7 % 13) as i16 - 6) * 3).collect(); // faint hiss
+        s.extend(tone(3.0, 0.3));
+        let lead = leading_silence(&s);
+        assert!((lead - 5.5).abs() < 0.2, "lead {lead}");
+        let short: Vec<i16> = tone(2.0, 0.3);
+        assert_eq!(leading_silence(&short), 0.0);
+    }
+
+    #[test]
+    fn pulls_a_stretched_word_in_to_the_sound() {
+        let mut s: Vec<i16> = vec![0; 16000 * 2];
+        s.extend(tone(0.5, 0.3));
+        let mut w = vec![Word { s: 0.0, e: 2.5, w: "كبير".into() }];
+        tighten(&mut w, &s);
+        assert!(w[0].s > 1.9 && w[0].s < 2.05, "start {}", w[0].s);
+    }
+
 
     #[test]
     fn reads_words_drops_sound_tags_and_glues_punctuation() {
