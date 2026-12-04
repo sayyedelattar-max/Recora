@@ -31,9 +31,9 @@
     const [t, k] = label(btn.id); const r = btn.getBoundingClientRect();
     tip.innerHTML = `${t}${k ? `<kbd>${k}</kbd>` : ""}`; tip.style.left = Math.min(innerWidth - 60, Math.max(60, r.left + r.width / 2)) + "px"; tip.classList.add("on");
   };
-  const showCount = (n) => {
+  const showCount = (n, text) => {
     pill.className = "pill"; mode = "countdown";
-    pill.innerHTML = `<div class="num" id="n">${n}</div><span class="txt">Starting</span><span class="sp" data-tauri-drag-region></span><button class="cb" id="cancel" aria-label="Cancel">${I("x")}</button>`;
+    pill.innerHTML = `<div class="num" id="n">${n}</div><span class="txt">${text || "Starting"}</span><span class="sp" data-tauri-drag-region></span><button class="cb" id="cancel" aria-label="Cancel">${I("x")}</button>`;
     $("#cancel").onclick = () => invoke("stop_recording");
   };
   const build = () => {
@@ -65,6 +65,7 @@
   const flash = () => { const b = $("#bk"); if (!b) return; b.classList.add("flash"); setTimeout(() => b.classList.remove("flash"), 350); };
   showCount(3);
   let shownLabels = false;
+  listen("rec:wait", (t) => showCount("…", t));
   listen("rec:countdown", (n) => {
     if (n > 0) { if (!$("#n")) showCount(n); else $("#n").textContent = n; }
     else { mode = "rec"; build(); if (first && !shownLabels) { shownLabels = true; setOpen(true, true); setTimeout(() => { if (labels) setOpen(false); }, 6000); } }

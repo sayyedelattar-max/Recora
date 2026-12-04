@@ -235,6 +235,11 @@ impl Session {
         }
     }
 
+    /// Whether the microphone, if one was asked for, is already delivering sound.
+    pub fn mic_ready(&self) -> bool {
+        self.warm.as_ref().map(|w| w.mic_ready.load(std::sync::atomic::Ordering::Relaxed)).unwrap_or(true)
+    }
+
     pub fn is_active(&self) -> bool {
         self.active.is_some()
     }

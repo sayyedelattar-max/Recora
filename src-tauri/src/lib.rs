@@ -276,6 +276,19 @@ fn do_start(app: &AppHandle) -> R<()> {
             return Ok(()); // cancelled
         }
     }
+    // some microphones (Bluetooth headsets above all) take seconds to wake up: wait for the first sound so nothing is lost
+    if !session.mic_ready() {
+        let t0 = std::time::Instant::now();
+        let _ = app.emit("rec:wait", "Getting the microphone ready");
+        while !session.mic_ready() && t0.elapsed() < Duration::from_secs(12) {
+            std::thread::sleep(Duration::from_millis(100));
+            if phase(app) != "countdown" {
+                session.discard();
+                return Ok(());
+            }
+        }
+        diag::log(&format!("audio: waited {} ms for the microphone before starting the picture (ready={})", t0.elapsed().as_millis(), session.mic_ready()));
+    }
     if let Err(e) = session.start_segment() {
         session.discard();
         return fail(app, format!("Could not start capturing: {e}"));

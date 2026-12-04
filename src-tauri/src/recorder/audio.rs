@@ -43,6 +43,8 @@ impl Levels {
 }
 
 pub struct AudioRec {
+    /// true once the microphone has delivered its first sound (or when no microphone was asked for)
+    pub mic_ready: Arc<AtomicBool>,
     stop: Sender<()>,
     ctl: Option<JoinHandle<Vec<(String, WriterOut)>>>,
 }
@@ -76,12 +78,15 @@ fn level_store(a: &AtomicU32, data: &[f32]) {
     a.store(v.to_bits(), Ordering::Relaxed);
 }
 
-fn writer(rx: Receiver<Chunk>, path: PathBuf, channels: u16, rate: u32, muted: Arc<AtomicBool>, level: Arc<AtomicU32>) -> Option<WriterOut> {
+fn writer(rx: Receiver<Chunk>, path: PathBuf, channels: u16, rate: u32, muted: Arc<AtomicBool>, level: Arc<AtomicU32>, ready: Option<Arc<AtomicBool>>) -> Option<WriterOut> {
     let spec = hound::WavSpec { channels, sample_rate: rate, bits_per_sample: 32, sample_format: hound::SampleFormat::Float };
     let mut w = hound::WavWriter::create(&path, spec).ok()?;
     let mut first_at: Option<Instant> = None;
     let mut written: u64 = 0; // frames
     while let Ok(ch) = rx.recv() {
+        if let Some(r) = ready.as_ref() {
+            r.store(true, Ordering::Relaxed);
+        }
         let frames = (ch.data.len() / channels as usize) as u64;
         let start = *first_at.get_or_insert_with(|| ch.at - Duration::from_secs_f64(frames as f64 / rate as f64));
         let expected = (ch.at.saturating_duration_since(start).as_secs_f64() * rate as f64) as u64;
@@ -125,6 +130,8 @@ impl AudioRec {
     /// of the final result and simply stay silent.
     pub fn start(spec: AudioSpec, dir: PathBuf, seg: usize, mic_muted: Arc<AtomicBool>, sys_muted: Arc<AtomicBool>, levels: Levels) -> AudioRec {
         let (stop_tx, stop_rx) = channel::<()>();
+        let mic_ready = Arc::new(AtomicBool::new(!spec.mic));
+        let mr = mic_ready.clone();
         let ctl = std::thread::spawn(move || {
             let host = cpal::default_host();
             let t0 = Instant::now();
@@ -143,7 +150,7 @@ impl AudioRec {
                     let path = dir.join(format!("seg{seg}_mic.wav"));
                     let (ch, rate) = (cfg.channels(), cfg.sample_rate().0);
                     let (m, l) = (mic_muted.clone(), levels.mic.clone());
-                    writers.push(("mic".into(), std::thread::spawn(move || writer(rx, path, ch, rate, m, l))));
+                    writers.push(("mic".into(), std::thread::spawn(move || writer(rx, path, ch, rate, m, l, Some(mr.clone())))));
                     build(&d, cfg, tx)
                 }) {
                     Ok(s) => { crate::diag::log(&format!("audio: microphone opened after {} ms", t0.elapsed().as_millis())); streams.push(s) }
@@ -158,7 +165,7 @@ impl AudioRec {
                     let path = dir.join(format!("seg{seg}_sys.wav"));
                     let (ch, rate) = (cfg.channels(), cfg.sample_rate().0);
                     let (m, l) = (sys_muted.clone(), levels.sys.clone());
-                    writers.push(("sys".into(), std::thread::spawn(move || writer(rx, path, ch, rate, m, l))));
+                    writers.push(("sys".into(), std::thread::spawn(move || writer(rx, path, ch, rate, m, l, None))));
                     build(&d, cfg, tx) // an input stream on an output device = WASAPI loopback
                 }) {
                     Ok(s) => { crate::diag::log(&format!("audio: system sound opened after {} ms", t0.elapsed().as_millis())); streams.push(s) }
@@ -178,7 +185,7 @@ impl AudioRec {
             }
             out
         });
-        AudioRec { stop: stop_tx, ctl: Some(ctl) }
+        AudioRec { mic_ready, stop: stop_tx, ctl: Some(ctl) }
     }
 
     pub fn stop(mut self) -> AudioResult {
