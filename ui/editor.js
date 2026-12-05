@@ -29,6 +29,7 @@
   const TXT_STYLES = [["plain", "Plain"], ["box", "Box"], ["outline", "Outline"], ["banner", "Banner"]];
   const ANIMS = [["none", "None"], ["fade", "Fade"], ["slide", "Slide"]];
   const TEXT_ANIMS = [...ANIMS, ["pop", "Pop"]];
+  const OUT_ANIMS = [["none", "None"], ["fade", "Fade"], ["slide", "Slide"]];
   const FX = [["click", "Click", 0.12], ["pop", "Pop", 0.3], ["notify", "Notification", 0.5], ["success", "Success", 0.6], ["ding", "Ding", 1.4], ["whoosh", "Whoosh", 0.8]];
   const MUSIC = [["pad", "Calm pad"], ["pulse", "Light pulse"]];
   const AUDIO_EXT = ["mp3", "wav", "m4a", "aac", "ogg", "flac"], IMAGE_EXT = ["png", "jpg", "jpeg", "webp"];
@@ -142,7 +143,13 @@
       const k = o.kind === "text" ? "t" : o.kind;
       n.className = `ov ${k}${o.kind === "box" || o.kind === "blur" ? " s-" + (o.shape || "rect") : ""}${o.id === st.selOv ? " sel" : ""}${on ? "" : " off"}${o.kind === "text" && o.style === "banner" ? " banner" : ""}`;
       n.style.left = o.x * 100 + "%"; n.style.top = o.y * 100 + "%";
-      const an = o.anim === "none" || !o.anim ? 1 : (st.t - o.start < 0.3 ? Math.max(0.2, (st.t - o.start) / 0.3) : 1);
+      // enter / leave motion shows while playing, and on elements that are not being edited
+      const mo = st.playing || o.id !== st.selOv;
+      const fin = mo && o.anim && o.anim !== "none" && on ? clamp((st.t - o.start) / 0.3, 0, 1) : 1, fout = mo && o.out && o.out !== "none" && on ? clamp((o.end - st.t) / 0.3, 0, 1) : 1;
+      const dy = (o.anim === "slide" ? (1 - fin) : 0) + (o.out === "slide" ? (1 - fout) : 0);
+      const pop = o.kind === "text" && o.anim === "pop" ? 0.6 + 0.4 * fin : 1;
+      n.style.transform = dy || pop !== 1 ? `translateY(${(dy * H * 0.04).toFixed(1)}px) scale(${pop})` : ""; n.style.transformOrigin = "0 0";
+      const an = fin * fout;
       if (o.kind === "text") {
         const style = o.style || (o.bg === false ? "plain" : "box"), col = o.color || "#ffffff", c2 = o.color2 || (style === "banner" ? "#0a84ff" : "#000000");
         n.style.fontSize = (o.size || 0.06) * H + "px"; n.style.color = col;
@@ -171,7 +178,7 @@
           else { const px = (o.mode === "soft" ? { 1: 4, 2: 8, 3: 14 } : { 1: 5, 2: 9, 3: 16 })[o.level || 2] + "px"; n.style.background = "rgba(160,160,170,.35)"; n.style.backdropFilter = `blur(${px})`; n.style.webkitBackdropFilter = `blur(${px})`; n.style.border = "1px dashed rgba(255,255,255,.7)"; }
         }
       }
-      n.style.setProperty("--an", an);
+      n.style.opacity = o.kind === "image" ? (o.opacity > 0 ? o.opacity : 1) * an : an < 1 ? an : "";
     }
     function paintOverlays() {
       const H = frame.clientHeight || 360;
@@ -196,6 +203,52 @@
         // pictures need their shape for the next measurement
       });
       have.forEach((n) => n.remove()); haveS.forEach((n) => n.remove());
+      ctxBar();
+    }
+
+    // ---------------------------------------------------------------- toolbar above the selected element
+    const CNAME = { "#ffffff": "White", "#ffcc00": "Yellow", "#ff3b30": "Red", "#34c759": "Green", "#0a84ff": "Blue", "#000000": "Black" };
+    const colourItems = (cur, set) => COLORS.map((c) => ({ label: `<i class="dotc" style="background:${c}"></i>${CNAME[c] || c}${(cur || "").toLowerCase() === c ? "  ✓" : ""}`, fn: () => { push(); set(c); afterEdit(); } }));
+    function afterEdit() { paintOverlays(); drawSide(); drawTl(); }
+    const animItems = (o) => [
+      { head: "Comes in" }, ...(o.kind === "text" ? TEXT_ANIMS : ANIMS).map(([v, n]) => ({ label: n + ((o.anim || "none") === v ? "  ✓" : ""), fn: () => { push(); o.anim = v; afterEdit(); } })),
+      { head: "Goes out" }, ...OUT_ANIMS.map(([v, n]) => ({ label: n + ((o.out || "none") === v ? "  ✓" : ""), fn: () => { push(); o.out = v; afterEdit(); } })),
+    ];
+    function ctxBar() {
+      let bar = $("#ctxbar", frame);
+      const o = st.ov.find((x) => x.id === st.selOv && x.kind !== "sound"), n = o && ovNode(o.id);
+      if (!o || !n || !(st.t >= o.start && st.t <= o.end + 0.001)) { if (bar) bar.remove(); return; }
+      if (!bar) { bar = document.createElement("div"); bar.id = "ctxbar"; bar.className = "ctxbar"; frame.appendChild(bar); }
+      const b = (id, inner, title, on) => `<button class="cx${on ? " on" : ""}" data-x="${id}" title="${title}" aria-label="${title}">${inner}</button>`;
+      const sep = `<i class="cs"></i>`;
+      const cur = o.color || (o.kind === "box" ? "#ffcc00" : "#ffffff");
+      let h = "";
+      if (o.kind === "text") h += b("sm", "A<small>−</small>", "Smaller text") + b("lg", "A<small>+</small>", "Bigger text") + b("col", `<i class="dotc big" style="background:${cur}"></i>`, "Text colour") + b("sty", "Aa", "Text style");
+      else if (o.kind === "box") h += b("col", `<i class="dotc big" style="background:${cur}"></i>`, "Colour") + b("fill", I("box"), "Fill") + b("thk", "━", "Line thickness");
+      else if (o.kind === "blur") h += b("lvl", I("blur"), "Blur strength") + b("md", "◧", "Blur or cover");
+      else if (o.kind === "image") h += b("op", "◐", "See-through") + b("sm", "−", "Smaller") + b("lg", "+", "Bigger");
+      if (o.kind !== "zoom") h += sep + b("an", `${I("spark")}<span>Animate</span>`, "Animate", (o.anim && o.anim !== "none") || (o.out && o.out !== "none"));
+      h += sep + b("dup", "⧉", "Duplicate") + b("del", I("trash"), "Delete");
+      bar.innerHTML = h;
+      const fr = frame.getBoundingClientRect(), nr = n.getBoundingClientRect(), bw = bar.offsetWidth, bh = bar.offsetHeight;
+      let top = nr.top - fr.top - bh - 8; if (top < 4) top = Math.min(nr.bottom - fr.top + 8, fr.height - bh - 4);
+      bar.style.top = Math.max(4, top) + "px"; bar.style.left = clamp(nr.left - fr.left + nr.width / 2 - bw / 2, 4, Math.max(4, fr.width - bw - 4)) + "px";
+      const at = (btn) => { const r = btn.getBoundingClientRect(); return [r.left, r.bottom + 6]; };
+      bar.onpointerdown = (e) => e.stopPropagation();
+      $$(".cx", bar).forEach((btn) => (btn.onclick = (ev) => {
+        ev.stopPropagation(); const k = btn.dataset.x, [x, y] = at(btn);
+        if (k === "sm" || k === "lg") { push(); if (o.kind === "text") o.size = clamp((o.size || 0.06) * (k === "lg" ? 1.15 : 0.87), 0.02, 0.2); else o.w = clamp((o.w || 0.2) * (k === "lg" ? 1.15 : 0.87), 0.04, 1); afterEdit(); }
+        else if (k === "col") showMenu(x, y, colourItems(o.color, (c) => (o.color = c)));
+        else if (k === "sty") showMenu(x, y, TXT_STYLES.map(([v, nm]) => ({ label: nm + ((o.style || (o.bg === false ? "plain" : "box")) === v ? "  ✓" : ""), fn: () => { push(); o.style = v; afterEdit(); } })));
+        else if (k === "fill") showMenu(x, y, [[0, "No fill"], [0.2, "Light"], [0.5, "Medium"], [1, "Solid"]].map(([v, nm]) => ({ label: nm + ((o.fill || 0) === v ? "  ✓" : ""), fn: () => { push(); o.fill = v; afterEdit(); } })));
+        else if (k === "thk") showMenu(x, y, [[0.003, "Thin"], [0.006, "Normal"], [0.012, "Thick"]].map(([v, nm]) => ({ label: nm + (Math.abs((o.thick || 0.006) - v) < 0.0005 ? "  ✓" : ""), fn: () => { push(); o.thick = v; afterEdit(); } })));
+        else if (k === "lvl") showMenu(x, y, [[1, "Light"], [2, "Medium"], [3, "Strong"]].map(([v, nm]) => ({ label: nm + ((o.level || 2) === v ? "  ✓" : ""), fn: () => { push(); o.level = v; afterEdit(); } })));
+        else if (k === "md") showMenu(x, y, [["blur", "Blur"], ["soft", "Soft blur"], ["solid", "Cover with a colour"]].map(([v, nm]) => ({ label: nm + (((o.mode || "blur") === v) ? "  ✓" : ""), fn: () => { push(); o.mode = v; afterEdit(); } })));
+        else if (k === "op") showMenu(x, y, [[1, "Solid"], [0.75, "A little see-through"], [0.5, "Half see-through"], [0.25, "Very see-through"]].map(([v, nm]) => ({ label: nm + (Math.abs((o.opacity > 0 ? o.opacity : 1) - v) < 0.01 ? "  ✓" : ""), fn: () => { push(); o.opacity = v; afterEdit(); } })));
+        else if (k === "an") showMenu(x, y, animItems(o));
+        else if (k === "dup") dupOverlay();
+        else if (k === "del") { push(); st.ov = st.ov.filter((q) => q !== o); st.selOv = null; draw(); }
+      }));
     }
     function guides(x, y) {
       let gx = $(".gd.v", ovl), gy = $(".gd.h", ovl);
@@ -210,7 +263,7 @@
       e.preventDefault(); e.stopPropagation();
       const o = st.ov.find((x) => x.id == n.dataset.id); if (!o) return;
       if (st.selOv !== o.id) { st.selOv = o.id; st.sel = -1; drawSide(); drawTl(); paintOverlays(); }
-      push();
+      push(); { const cb = $("#ctxbar", frame); if (cb) cb.style.display = "none"; }
       const fr = frame.getBoundingClientRect(), h = e.target.dataset.h || "";
       const sx = e.clientX, sy = e.clientY, o0 = { x: o.x, y: o.y, w: o.w || (o.kind === "image" ? 0.2 : 0), h: o.h, size: o.size }, sz = ovSize(o);
       const tolX = 7 / fr.width, tolY = 7 / fr.height;
@@ -250,7 +303,7 @@
         }
         guides(gx, gy); styleOv(n, o, frame.clientHeight || 360);
       };
-      const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); guides(null, null); drawSide(); };
+      const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); guides(null, null); drawSide(); ctxBar(); };
       window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
     }
     function nudge(dx, dy) {
@@ -288,6 +341,9 @@
       const label = (o) => o.kind === "text" ? esc(o.text || "Text") : o.kind === "box" ? (BOX_SHAPES.find(([v]) => v === (o.shape || "rect")) || [0, "Highlight"])[1] : o.kind === "image" ? esc(o.name || "Picture") : o.kind === "sound" ? esc(o.name || "Sound") : o.kind === "zoom" ? "Zoom" : "Blur";
       const bar = (o, top, lane) => `<div class="ob ${o.kind}${o.id === st.selOv ? " sel" : ""}" data-id="${o.id}" style="left:${o.start * k}px;width:${Math.max(8, (o.end - o.start) * k)}px;top:${top + lane * 22}px"><i class="eh l"></i><span>${label(o)}</span><i class="eh r"></i></div>`;
       const fx = st.ov.filter((o) => o.kind !== "sound"), snd = st.ov.filter((o) => o.kind === "sound"), pf = pack(fx), ps = pack(snd);
+      // one row per element, newest on top, like layers in a design tool
+      const KIND_ICON = { text: "T", box: "▢", blur: "◍", image: "▣", zoom: "⌕" };
+      const layerRows = (list, k) => list.slice().reverse().map((o) => `<div class="tr lyr${o.id === st.selOv ? " sel" : ""}"><div class="lab" data-lyr="${o.id}" title="${label(o)}"><b>${KIND_ICON[o.kind] || "•"}</b><span>${label(o)}</span></div><div class="bd${st.lk.e ? " lk" : ""}" style="height:24px">${bar(o, 3, 0)}</div></div>`).join("");
       const waves = st.clips.map((c, i) => { const w = len(c) * k, full = (dur / (c.end - c.start)) * w; const bg = st.wave ? `background-image:url('${st.wave}');background-size:${full}px 100%;background-position:${-(c.start / (c.end - c.start)) * w}px 0;` : ""; return `<div class="wv${st.wave === "" ? " none" : ""}" style="left:${S[i] * k}px;width:${w}px;${bg}">${st.wave === "" && i === 0 ? "No sound in this recording" : ""}</div>`; }).join("");
       const jn = st.clips.length > 1 ? S.slice(1).map((s, i) => `<button class="tj${st.trans.kind !== "none" ? " on" : ""}" data-j="${i}" style="left:${s * k}px" title="Choose how the pieces join">${st.trans.kind !== "none" ? (TRANS.find(([v]) => v === st.trans.kind) || [0, st.trans.kind])[1] : "+"}</button>`).join("") : `<em>Split the video to join its pieces with a transition</em>`;
       // what the analysis found, drawn on the tracks so the filler is visible at a glance
@@ -298,7 +354,7 @@
       const LK = { tcl: "v", taud: "a", tov: "e", tbg: "b" };
       const row = (name, id, h, body) => { const lk = LK[id] && st.lk[LK[id]]; return `<div class="tr"><div class="lab"><span>${name}</span>${LK[id] ? `<button class="lkb${lk ? " on" : ""}" data-lk="${LK[id]}" title="${lk ? "Unlock" : "Lock"} this row" aria-label="${lk ? "Unlock" : "Lock"} ${name}">${I(lk ? "lock" : "unlock")}</button>` : ""}${id === "taud" ? `<button class="lkb${st.muteOrig ? " on" : ""}" data-mute="1" title="${st.muteOrig ? "Original sound is off" : "Silence the original sound"}" aria-label="Silence the original sound">${I(st.muteOrig ? "mute" : "sound")}</button>` : ""}</div><div class="bd${lk ? " lk" : ""}" id="${id}" style="height:${h}px">${body}</div></div>`; };
       tlEl.innerHTML = `<div class="tl-in" style="width:${W + LAB + 14}px"><div class="tr"><div class="lab"></div><div class="tl-ruler bd" id="ruler">${ticks}</div></div>
-        ${row("Video", "tcl", 76, clips + vBands)}${row("Transitions", "ttr", 26, jn)}${row("Audio", "taud", 36 + (ps.n ? ps.n * 22 + 4 : 0), waves + aBands + snd.map((o) => bar(o, 38, ps.lane.get(o.id))).join(""))}${row("Effects", "tov", Math.max(1, pf.n) * 22 + 6, fx.map((o) => bar(o, 0, pf.lane.get(o.id))).join("") || `<em>Add text, a highlight, a blur or a picture from the side panel</em>`)}${st.cur.length ? row("Mouse", "tmo", 26, clicksSrc().map((c) => { const t = srcToTl(c[0]); return t == null ? "" : `<i class="clk" data-cx="${c[1]}" data-cy="${c[2]}" data-ct="${c[0]}" style="left:${t * k}px" title="Click at ${fmt(t)}"></i>`; }).join("") || "<em>No clicks were recorded</em>") : ""}${st.cap.on && capTl().length ? row("Captions", "tcp", 26, capTl().map((L) => `<div class="bar capbar" data-ct="${L[0].s}" style="left:${L[0].s * k}px;width:${Math.max(8, (L[L.length - 1].e - L[0].s) * k)}px" title="${esc(L.map((x) => x.w).join(" "))}">${esc(L.map((x) => x.w).join(" "))}</div>`).join("")) : ""}${row("Backdrop", "tbg", 26, st.fr.kind ? `<div class="bar bgbar" id="bgbar" style="left:0;width:${total() * k}px">${FR_KINDS.find((k) => k[0] === st.fr.kind)[1]} behind the picture</div>` : `<em>Put the picture on a colour, a gradient or a photo from the side panel</em>`)}<i class="ph2" id="ph2"></i></div>`;
+        ${row("Video", "tcl", 76, clips + vBands)}${row("Transitions", "ttr", 26, jn)}${row("Audio", "taud", 36 + (ps.n ? ps.n * 22 + 4 : 0), waves + aBands + snd.map((o) => bar(o, 38, ps.lane.get(o.id))).join(""))}${row("Effects", "tov", 22, fx.length ? `<em>${fx.length} on the picture</em>` : `<em>Add text, a highlight, a blur or a picture from the side panel</em>`)}${layerRows(fx, k)}${st.cur.length ? row("Mouse", "tmo", 26, clicksSrc().map((c) => { const t = srcToTl(c[0]); return t == null ? "" : `<i class="clk" data-cx="${c[1]}" data-cy="${c[2]}" data-ct="${c[0]}" style="left:${t * k}px" title="Click at ${fmt(t)}"></i>`; }).join("") || "<em>No clicks were recorded</em>") : ""}${st.cap.on && capTl().length ? row("Captions", "tcp", 26, capTl().map((L) => `<div class="bar capbar" data-ct="${L[0].s}" style="left:${L[0].s * k}px;width:${Math.max(8, (L[L.length - 1].e - L[0].s) * k)}px" title="${esc(L.map((x) => x.w).join(" "))}">${esc(L.map((x) => x.w).join(" "))}</div>`).join("")) : ""}${row("Backdrop", "tbg", 26, st.fr.kind ? `<div class="bar bgbar" id="bgbar" style="left:0;width:${total() * k}px">${FR_KINDS.find((k) => k[0] === st.fr.kind)[1]} behind the picture</div>` : `<em>Put the picture on a colour, a gradient or a photo from the side panel</em>`)}<i class="ph2" id="ph2"></i></div>`;
       tlEl.querySelector(".tl-in").style.setProperty("--k", k);
       wireTl(k); paintHead();
     }
@@ -306,6 +362,7 @@
     function timeAt(ev) { const r = $("#ruler", el).getBoundingClientRect(); return clamp((ev.clientX - r.left) / pps(), 0, total()); }
     function wireTl() {
       $$(".clk", el).forEach((d) => (d.onclick = (ev) => { ev.stopPropagation(); const r = d.getBoundingClientRect(), cx = +d.dataset.cx, cy = +d.dataset.cy, t = srcToTl(+d.dataset.ct); showMenu(r.left, r.bottom + 4, [{ label: "Zoom in on this click", fn: () => { push(); const T = total(), s0 = clamp(t - 0.3, 0, Math.max(0, T - 0.5)), w = 0.4, h = 0.4; const o = { id: uid++, kind: "zoom", start: r2(s0), end: r2(Math.min(T, s0 + 3)), x: clamp(cx - w / 2, 0, 1 - w), y: clamp(cy - h / 2, 0, 1 - h), w, h, text: "", size: 0.06, color: "#ffffff", level: 2, bg: true }; st.ov.push(o); st.selOv = o.id; st.sel = -1; draw(); } }, { label: "Go to this click", fn: () => seek(Math.max(0, t - 0.5)) }]); }));
+      $$("[data-lyr]", el).forEach((l) => (l.onclick = () => { const o = st.ov.find((x) => x.id == l.dataset.lyr); if (!o) return; st.selOv = o.id; st.sel = -1; setPlay(false); seek(Math.min(total(), o.start + 0.01)); drawSide(); drawTl(); paintOverlays(); }));
       $$("[data-lk]", el).forEach((b) => (b.onclick = () => { st.lk[b.dataset.lk] = !st.lk[b.dataset.lk]; drawTl(); }));
       $$("[data-mute]", el).forEach((b) => (b.onclick = () => { push(); st.muteOrig = !st.muteOrig; syncSounds(); drawTl(); toast(st.muteOrig ? "The original sound is off in the final video" : "The original sound is back"); }));
       const scrub = (ev) => { setPlay(false); seek(timeAt(ev)); };
@@ -447,17 +504,26 @@
       btn.disabled = false; btn.innerHTML = old;
     }
     const facts = async () => { if (!st.an) st.an = await invoke("edit_analyze", { path: it.path }); return { duration: dur, markers: it.markers || [], silences: st.an.silences.slice(0, 40), idle: st.an.idle.slice(0, 40), scenes: st.an.scenes.slice(0, 40) }; };
-    const opText = (o) => o.op === "cut" ? `Remove ${fmt(o.from)} to ${fmt(o.to)}` : o.op === "keep" ? `Keep only ${fmt(o.from)} to ${fmt(o.to)}` : o.op === "speed" ? `${o.speed}× from ${fmt(o.from)} to ${fmt(o.to)}` : o.op === "split" ? `Split at ${fmt(o.from)}` : `Caption “${o.text}” at ${fmt(o.from)}`;
-    function applyOps(ops) {
+    const opText = (o) => o.op === "cut" ? `Remove ${fmt(o.from)} to ${fmt(o.to)}` : o.op === "keep" ? `Keep only ${fmt(o.from)} to ${fmt(o.to)}` : o.op === "speed" ? `${o.speed}× from ${fmt(o.from)} to ${fmt(o.to)}` : o.op === "split" ? `Split at ${fmt(o.from)}` : o.op === "step" ? `${STEPS[o.step] ? STEPS[o.step].label : o.step}${stepDesc(o)}` : `Caption “${o.text}” at ${fmt(o.from)}`;
+    const stepDesc = (o) => { const e = Object.entries(o.params || {}).filter(([, v]) => v !== "" && v != null); return e.length ? " (" + e.map(([k, v]) => `${k} ${v}`).join(", ") + ")" : ""; };
+    async function applyOps(ops) {
       push();
-      for (const o of ops) {
+      const notes = [];
+      for (const o of ops.filter((x) => x.op !== "step")) {
         if (o.op === "cut") cutRanges([[o.from, o.to]]);
         else if (o.op === "keep") cutRanges([[0, o.from], [o.to, dur]].filter(([a, b]) => b > a));
         else if (o.op === "speed") speedRanges([[o.from, o.to]], o.speed);
         else if (o.op === "split") splitTimes([o.from]);
         else if (o.op === "text") { const a = srcToTl(o.from); if (a != null) { const b = srcToTl(Math.min(o.to, dur)) ?? a + 3; st.ov.push({ id: uid++, kind: "text", start: r2(a), end: r2(Math.max(b, a + 1)), x: 0.08, y: 0.78, w: 0, h: 0, text: o.text, size: 0.06, color: "#ffffff" }); } }
       }
+      for (const o of ops.filter((x) => x.op === "step")) {
+        const S = STEPS[o.step]; if (!S) continue;
+        const p = {}; for (const q of S.params) { let v = (o.params || {})[q.k]; if (v == null) v = q.def; else if (q.select) v = q.select.some(([k]) => k === String(v)) ? String(v) : q.def; else if (q.text) v = String(v).slice(0, 120); else v = clamp(Number(v) || q.def, q.min, q.max); p[q.k] = v; }
+        try { const m = await S.run(p); if (m) notes.push(S.label + ": " + m); } catch (e) { notes.push(S.label + ": " + e); }
+      }
       st.sel = 0; st.selOv = null; seek(Math.min(st.t, total())); draw();
+      if (notes.length) toast(notes.join(" · "));
+      return notes;
     }
     async function askAi(btn) {
       const box = $("#ai-q", side), out = $("#ai-out", side), q = box.value.trim();
@@ -467,7 +533,7 @@
         const f = await facts(), r = await invoke("ai_edit", { instruction: q, facts: f });
         st.aiOps = r.ops;
         out.innerHTML = `<p>${esc(r.explain || "")}</p>${r.ops.length ? `<ul class="ai-ops">${r.ops.map((o) => `<li>${esc(opText(o))}</li>`).join("")}</ul><div class="row2"><button class="btn primary sm" id="ai-apply">Apply ${r.ops.length} ${r.ops.length === 1 ? "edit" : "edits"}</button><button class="btn sm" id="ai-no">Dismiss</button></div>` : `<p class="muted">No edits were suggested.</p>`}<p class="ai-note">Used ${r.tokens_in + r.tokens_out} tokens (${r.tokens_in} in, ${r.tokens_out} out). Apply can be undone with Ctrl+Z.</p>`;
-        const ap = $("#ai-apply", out); if (ap) ap.onclick = () => { applyOps(st.aiOps); out.innerHTML = `<p class="ai-note">Applied. Check the timeline, and press Undo if it is not what you wanted.</p>`; };
+        const ap = $("#ai-apply", out); if (ap) ap.onclick = async () => { ap.disabled = true; const n = await applyOps(st.aiOps); out.innerHTML = `<p class="ai-note">Done. Press Undo if it is not what you wanted.</p>${n.length ? `<ul class="ai-ops">${n.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : ""}`; };
         const no = $("#ai-no", out); if (no) no.onclick = () => (out.innerHTML = "");
       } catch (err) { out.innerHTML = `<p style="color:#ff453a">${esc(String(err))}</p>`; }
       btn.disabled = false; btn.innerHTML = old;
@@ -957,7 +1023,7 @@
       const project = {
         input: it.path, preset: st.preset, transition: { kind: st.trans.kind === "none" ? "" : st.trans.kind, dur: st.trans.dur },
         clips: st.clips.map((c) => ({ start: r2(c.start), end: r2(c.end), speed: c.speed })),
-        overlays: st.ov.filter((o) => o.kind !== "sound").map((o) => ({ kind: o.kind, start: Math.max(0, shift(o.start)), end: Math.max(0.2, shift(o.end)), x: o.x, y: o.y, w: o.w || 0, h: o.h || 0, text: o.text || "", size: o.size || 0, color: o.color || "", level: o.level || 2, bg: o.bg !== false, shape: o.shape || "", fill: o.fill || 0, thick: o.thick || 0, flipx: !!o.flipx, flipy: !!o.flipy, style: o.style || "", color2: o.color2 || "", mode: o.mode || "", path: o.path || "", opacity: o.opacity || 0, anim: o.anim && o.anim !== "none" ? o.anim : "" })),
+        overlays: st.ov.filter((o) => o.kind !== "sound").map((o) => ({ kind: o.kind, start: Math.max(0, shift(o.start)), end: Math.max(0.2, shift(o.end)), x: o.x, y: o.y, w: o.w || 0, h: o.h || 0, text: o.text || "", size: o.size || 0, color: o.color || "", level: o.level || 2, bg: o.bg !== false, shape: o.shape || "", fill: o.fill || 0, thick: o.thick || 0, flipx: !!o.flipx, flipy: !!o.flipy, style: o.style || "", color2: o.color2 || "", mode: o.mode || "", path: o.path || "", opacity: o.opacity || 0, anim: o.anim && o.anim !== "none" ? o.anim : "", out: o.out && o.out !== "none" ? o.out : "" })),
         sounds: st.ov.filter((o) => o.kind === "sound").map((o) => ({ kind: o.snd, path: o.path || "", fx: o.fx || "", start: Math.max(0, shift(o.start)), end: Math.max(0, shift(o.start)) + Math.max(0, o.end - o.start), vol: o.vol || 1, fade: o.fade || 0, repeat: !!o.repeat, music: !!o.music, voice: !!o.voice })),
         frame: st.fr.kind && (st.fr.kind !== "image" || st.fr.path) ? { kind: st.fr.kind, color: st.fr.color, color2: st.fr.color2, path: st.fr.path || "", pad: st.fr.pad, radius: st.fr.radius, shadow: st.fr.shadow } : null,
         denoise: st.dn, mute_orig: st.muteOrig, cursor_fx: cursorFx(), captions: capsOut(shift), duck: st.duck, fade_in: st.fi, fade_out: st.fo,

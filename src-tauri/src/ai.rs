@@ -24,7 +24,12 @@ pub struct Op {
     pub to: f64,
     pub speed: f64,
     pub text: String,
+    /// for op "step": which ready-made edit to run, and its settings
+    pub step: String,
+    pub params: Value,
 }
+
+pub const STEPS: &[&str] = &["silence", "polish", "idle", "markers", "fit", "transition", "title", "endcard", "denoise", "music", "output"];
 
 #[derive(Serialize, Debug)]
 pub struct Reply {
@@ -41,7 +46,13 @@ Allowed ops (all times are seconds of the ORIGINAL video): \
 {\"op\":\"keep\",\"from\":a,\"to\":b} keeps only that part and removes the rest; \
 {\"op\":\"speed\",\"from\":a,\"to\":b,\"speed\":2} changes the speed (0.5 to 4); \
 {\"op\":\"split\",\"from\":a} splits at a; \
-{\"op\":\"text\",\"from\":a,\"to\":b,\"text\":\"...\"} shows a caption. \
+{\"op\":\"text\",\"from\":a,\"to\":b,\"text\":\"...\"} shows a caption; \
+{\"op\":\"step\",\"step\":NAME,\"params\":{...}} runs a ready-made edit on the whole video (no times). NAME and params: \
+silence {min:0.8,pad:0.15} removes pauses; polish {} removes dead air and fast-forwards waiting; idle {speed:4,min:2} speeds up still screen; \
+markers {before:5,after:10} keeps only the moments the person marked; fit {sec:60} speeds up to reach a target length; \
+transition {kind:fade|dissolve|slide|wipe|zoom,dur:0.4}; title {text,sub} opening card; endcard {text,sub} closing card; denoise {}; \
+music {track:pad|pulse}; output {preset:\"\"|youtube|small|vertical|gif}. Each step at most once. \
+For a broad request such as make it ready to share or tidy this up, combine steps and say in the explanation what you chose and why. \
 Use the given silences, idle (still screen) and scenes when they help. Never invent times outside the video. Do not add anything the person did not ask for. If the instruction cannot be done with these ops, return an empty ops list and explain why.";
 
 fn round(v: f64) -> f64 {
@@ -110,6 +121,13 @@ pub fn parse(text: &str, duration: f64) -> Result<(String, Vec<Op>)> {
     let mut ops = vec![];
     for o in v["ops"].as_array().cloned().unwrap_or_default() {
         let kind = o["op"].as_str().unwrap_or("").to_string();
+        if kind == "step" {
+            let name = o["step"].as_str().unwrap_or("");
+            if STEPS.contains(&name) && !ops.iter().any(|x: &Op| x.op == "step" && x.step == name) {
+                ops.push(Op { op: kind, from: 0.0, to: 0.0, speed: 1.0, text: String::new(), step: name.to_string(), params: if o["params"].is_object() { o["params"].clone() } else { json!({}) } });
+            }
+            continue;
+        }
         let a = o["from"].as_f64().unwrap_or(-1.0);
         let b = o["to"].as_f64().unwrap_or(a);
         if a < 0.0 || a > duration {
@@ -117,10 +135,10 @@ pub fn parse(text: &str, duration: f64) -> Result<(String, Vec<Op>)> {
         }
         let (from, to) = (a.min(duration), b.clamp(a, duration));
         match kind.as_str() {
-            "cut" | "keep" if to - from >= 0.2 => ops.push(Op { op: kind, from, to, speed: 1.0, text: String::new() }),
-            "speed" if to - from >= 0.2 => ops.push(Op { op: kind, from, to, speed: o["speed"].as_f64().unwrap_or(1.0).clamp(0.5, 4.0), text: String::new() }),
-            "split" => ops.push(Op { op: kind, from, to: from, speed: 1.0, text: String::new() }),
-            "text" if !o["text"].as_str().unwrap_or("").trim().is_empty() => ops.push(Op { op: kind, from, to: if to - from < 0.5 { (from + 3.0).min(duration) } else { to }, speed: 1.0, text: o["text"].as_str().unwrap_or("").trim().chars().take(200).collect() }),
+            "cut" | "keep" if to - from >= 0.2 => ops.push(Op { op: kind, from, to, speed: 1.0, text: String::new(), step: String::new(), params: Value::Null }),
+            "speed" if to - from >= 0.2 => ops.push(Op { op: kind, from, to, speed: o["speed"].as_f64().unwrap_or(1.0).clamp(0.5, 4.0), text: String::new(), step: String::new(), params: Value::Null }),
+            "split" => ops.push(Op { op: kind, from, to: from, speed: 1.0, text: String::new(), step: String::new(), params: Value::Null }),
+            "text" if !o["text"].as_str().unwrap_or("").trim().is_empty() => ops.push(Op { op: kind, from, to: if to - from < 0.5 { (from + 3.0).min(duration) } else { to }, speed: 1.0, text: o["text"].as_str().unwrap_or("").trim().chars().take(200).collect(), step: String::new(), params: Value::Null }),
             _ => {}
         }
         if ops.len() >= 60 {
@@ -355,6 +373,16 @@ pub fn test(c: &Cfg) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ready_made_steps_are_accepted_once_and_unknown_ones_dropped() {
+        let t = r#"{"explain":"x","ops":[{"op":"step","step":"silence","params":{"min":1.0}},{"op":"step","step":"silence"},{"op":"step","step":"format_disk"},{"op":"cut","from":1,"to":3}]}"#;
+        let (_, ops) = parse(t, 60.0).unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(ops[0].step, "silence");
+        assert_eq!(ops[0].params["min"], 1.0);
+        assert_eq!(ops[1].op, "cut");
+    }
 
     #[test]
     fn the_test_and_the_real_request_both_mention_json() {

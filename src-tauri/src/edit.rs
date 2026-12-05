@@ -78,6 +78,9 @@ pub struct Overlay {
     /// none | fade | slide
     #[serde(default)]
     pub anim: String,
+    /// how it leaves: none | fade | slide
+    #[serde(default)]
+    pub out: String,
 }
 
 /// Sound laid over the video. Times are on the edited timeline.
@@ -474,13 +477,21 @@ fn png_layer(g: &mut Vec<String>, extra: &mut Vec<String>, n_in: &mut usize, png
     if o.opacity > 0.0 && o.opacity < 1.0 {
         ch += &format!(",colorchannelmixer=aa={}", f(o.opacity));
     }
-    let animated = o.anim == "fade" || o.anim == "slide";
-    if animated {
-        let d = 0.3f64.min((t1 - t0) / 3.0);
-        ch += &format!(",fade=t=in:st={}:d={}:alpha=1,fade=t=out:st={}:d={}:alpha=1", f(t0), f(d), f((t1 - d).max(t0)), f(d));
+    let d = 0.3f64.min((t1 - t0) / 3.0);
+    if o.anim == "fade" || o.anim == "slide" || o.anim == "pop" {
+        ch += &format!(",fade=t=in:st={}:d={}:alpha=1", f(t0), f(d));
+    }
+    if o.out == "fade" || o.out == "slide" {
+        ch += &format!(",fade=t=out:st={}:d={}:alpha=1", f((t1 - d).max(t0)), f(d));
     }
     g.push(format!("{ch}[ly{i}]"));
-    let y = if o.anim == "slide" { format!("{}+(1-min(1\\,max(0\\,(t-{})/0.35)))*{}", at.1, f(t0), f(vh as f64 * 0.05)) } else { at.1.clone() };
+    let mut y = at.1.clone();
+    if o.anim == "slide" {
+        y += &format!("+(1-min(1\\,max(0\\,(t-{})/0.35)))*{}", f(t0), f(vh as f64 * 0.05));
+    }
+    if o.out == "slide" {
+        y += &format!("+(1-min(1\\,max(0\\,({}-t)/0.35)))*{}", f(t1), f(vh as f64 * 0.05));
+    }
     g.push(format!("[{cur}][ly{i}]overlay=x={}:y='{}':enable='between(t,{},{})':eof_action=pass[{next}]", at.0, y, f(t0), f(t1)));
 }
 
@@ -572,8 +583,13 @@ pub fn build(p: &Project, has_audio: bool, fps: f64, tmp: &Path) -> Result<(Vec<
         let en = format!("enable='between(t,{},{})'", f(t0), f(t1));
         let next = format!("o{i}");
         let (vwf, vhf) = (vw as f64, vh as f64);
-        let anim = o.anim == "fade" || o.anim == "slide" || o.anim == "pop";
-        let fade_a = format!("alpha='min(1\\,max(0\\,(t-{})/0.3))*min(1\\,max(0\\,({}-t)/0.3))'", f(t0), f(t1));
+        let a_in = o.anim == "fade" || o.anim == "slide" || o.anim == "pop";
+        let a_out = o.out == "fade" || o.out == "slide";
+        let anim = a_in || a_out;
+        let mut fade_a = String::from("alpha='1");
+        if a_in { fade_a += &format!("*min(1\\,max(0\\,(t-{})/0.3))", f(t0)); }
+        if a_out { fade_a += &format!("*min(1\\,max(0\\,({}-t)/0.3))", f(t1)); }
+        fade_a += "'";
         match o.kind.as_str() {
             "text" if !o.text.trim().is_empty() => {
                 let tf = text_file(tmp, i, &o.text)?;
@@ -584,7 +600,10 @@ pub fn build(p: &Project, has_audio: bool, fps: f64, tmp: &Path) -> Result<(Vec<
                 let mut chain = format!("[{cur_v}]");
                 let mut ty = format!("h*{}", f(o.y));
                 if o.anim == "slide" {
-                    ty = format!("h*{}+(1-min(1\\,max(0\\,(t-{})/0.35)))*h*0.04", f(o.y), f(t0));
+                    ty += &format!("+(1-min(1\\,max(0\\,(t-{})/0.35)))*h*0.04", f(t0));
+                }
+                if o.out == "slide" {
+                    ty += &format!("+(1-min(1\\,max(0\\,({}-t)/0.35)))*h*0.04", f(t1));
                 }
                 let fs = if o.anim == "pop" { format!("'h*{}*(0.6+0.4*min(1\\,max(0\\,(t-{})/0.25)))'", f(size), f(t0)) } else { format!("h*{}", f(size)) };
                 let mut dt = format!("drawtext={ff}textfile='{tf}':fontsize={fs}:fontcolor={}:x=w*{}:y='{ty}'", colour(&o.color), f(o.x));
@@ -625,7 +644,7 @@ pub fn build(p: &Project, has_audio: bool, fps: f64, tmp: &Path) -> Result<(Vec<
                     let path = tmp.join(format!("sh{i}.png"));
                     let col = if o.color.is_empty() { "#000000" } else { &o.color };
                     std::fs::write(&path, crate::shapes::png(&crate::shapes::Spec { shape, w: wpx, h: hpx, rgb: rgb(col), fill: 1.0, outline: false, thick: 2.0, flipx: false, flipy: false, mask: false })?)?;
-                    png_layer(&mut g, &mut extra, &mut n_in, &esc_in(&path), rate, (t0, t1), (xpx.to_string(), ypx.to_string()), &Overlay { anim: String::new(), opacity: 0.0, ..o.clone() }, vh, &cur_v, &next, i, "");
+                    png_layer(&mut g, &mut extra, &mut n_in, &esc_in(&path), rate, (t0, t1), (xpx.to_string(), ypx.to_string()), &Overlay { anim: String::new(), out: String::new(), opacity: 0.0, ..o.clone() }, vh, &cur_v, &next, i, "");
                 } else {
                     let block = match o.level { 1 => 8, 3 => 24, _ => 14 };
                     let sigma = match o.level { 1 => 6, 3 => 22, _ => 12 };
@@ -1398,5 +1417,37 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    #[test]
+    fn elements_can_leave_with_a_fade_or_slide() {
+        if !ffmpeg::available() { return; }
+        let d = tempfile_dir("outanim");
+        let src = sample(&d);
+        let mut p = proj(src);
+        let t = |anim: &str, out: &str, x: f64| Overlay { kind: "text".into(), text: "Hello".into(), anim: anim.into(), out: out.into(), start: 0.3, end: 1.6, x, y: 0.5, size: 0.08, color: "#ffffff".into(), bg: true, ..Default::default() };
+        let b = |anim: &str, out: &str| Overlay { kind: "box".into(), shape: "ellipse".into(), anim: anim.into(), out: out.into(), start: 0.3, end: 1.6, x: 0.6, y: 0.2, w: 0.2, h: 0.2, color: "#ff3b30".into(), ..Default::default() };
+        p.overlays = vec![t("fade", "fade", 0.05), t("slide", "slide", 0.3), t("none", "fade", 0.5), b("fade", "slide"), b("none", "slide")];
+        let out = d.join("o.mp4");
+        export_to(&p, &out).unwrap();
+        assert!(ffmpeg::duration(&out).unwrap() > 1.0);
+    }
+
+    #[test]
+    fn a_fade_out_really_dims_the_element_at_the_end() {
+        if !ffmpeg::available() { return; }
+        let d = tempfile_dir("outdim");
+        let src = sample(&d);
+        let mut p = proj(src);
+        p.overlays = vec![Overlay { kind: "box".into(), shape: "rect".into(), fill: 1.0, out: "fade".into(), start: 0.2, end: 1.6, x: 0.1, y: 0.1, w: 0.5, h: 0.5, color: "#ffffff".into(), ..Default::default() }];
+        let out = d.join("o.mp4");
+        export_to(&p, &out).unwrap();
+        let lum = |t: f64| -> f64 {
+            let o = std::process::Command::new(ffmpeg::bin()).args(["-hide_banner", "-ss", &t.to_string(), "-i", out.to_str().unwrap(), "-frames:v", "1", "-vf", "crop=iw*0.2:ih*0.2:iw*0.25:ih*0.25,signalstats,metadata=print:key=lavfi.signalstats.YAVG", "-f", "null", "-"]).output().unwrap();
+            let t = String::from_utf8_lossy(&o.stderr).to_string();
+            t.lines().find_map(|l| l.split("YAVG=").nth(1).and_then(|v| v.trim().parse::<f64>().ok())).unwrap_or(-1.0)
+        };
+        let (mid, end) = (lum(1.0), lum(1.55));
+        assert!(mid > 0.0 && end >= 0.0 && mid > end + 15.0, "mid {mid}, end {end}");
     }
 }
