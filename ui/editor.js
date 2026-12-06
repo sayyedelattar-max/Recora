@@ -142,7 +142,7 @@
       const FW = frame.clientWidth || 640, on = st.t >= o.start && st.t <= o.end + 0.001;
       const k = o.kind === "text" ? "t" : o.kind;
       n.className = `ov ${k}${o.kind === "box" || o.kind === "blur" ? " s-" + (o.shape || "rect") : ""}${o.id === st.selOv ? " sel" : ""}${on ? "" : " off"}${o.kind === "text" && o.style === "banner" ? " banner" : ""}`;
-      n.style.left = o.x * 100 + "%"; n.style.top = o.y * 100 + "%";
+      n.style.zIndex = 10 + st.ov.indexOf(o); n.style.left = o.x * 100 + "%"; n.style.top = o.y * 100 + "%";
       // enter / leave motion shows while playing, and on elements that are not being edited
       const mo = st.playing || o.id !== st.selOv;
       const fin = mo && o.anim && o.anim !== "none" && on ? clamp((st.t - o.start) / 0.3, 0, 1) : 1, fout = mo && o.out && o.out !== "none" && on ? clamp((o.end - st.t) / 0.3, 0, 1) : 1;
@@ -228,7 +228,7 @@
       else if (o.kind === "blur") h += b("lvl", I("blur"), "Blur strength") + b("md", "◧", "Blur or cover");
       else if (o.kind === "image") h += b("op", "◐", "See-through") + b("sm", "−", "Smaller") + b("lg", "+", "Bigger");
       if (o.kind !== "zoom") h += sep + b("an", `${I("spark")}<span>Animate</span>`, "Animate", (o.anim && o.anim !== "none") || (o.out && o.out !== "none"));
-      h += sep + b("dup", "⧉", "Duplicate") + b("del", I("trash"), "Delete");
+      h += sep + b("lock", o.locked ? "🔒" : "🔓", o.locked ? "Unlock" : "Lock", o.locked) + b("dup", "⧉", "Duplicate") + b("del", I("trash"), "Delete") + b("more", "•••", "More");
       bar.innerHTML = h;
       const fr = frame.getBoundingClientRect(), nr = n.getBoundingClientRect(), bw = bar.offsetWidth, bh = bar.offsetHeight;
       let top = nr.top - fr.top - bh - 8; if (top < 4) top = Math.min(nr.bottom - fr.top + 8, fr.height - bh - 4);
@@ -246,8 +246,10 @@
         else if (k === "md") showMenu(x, y, [["blur", "Blur"], ["soft", "Soft blur"], ["solid", "Cover with a colour"]].map(([v, nm]) => ({ label: nm + (((o.mode || "blur") === v) ? "  ✓" : ""), fn: () => { push(); o.mode = v; afterEdit(); } })));
         else if (k === "op") showMenu(x, y, [[1, "Solid"], [0.75, "A little see-through"], [0.5, "Half see-through"], [0.25, "Very see-through"]].map(([v, nm]) => ({ label: nm + (Math.abs((o.opacity > 0 ? o.opacity : 1) - v) < 0.01 ? "  ✓" : ""), fn: () => { push(); o.opacity = v; afterEdit(); } })));
         else if (k === "an") showMenu(x, y, animItems(o));
+        else if (k === "lock") { push(); o.locked = !o.locked; draw(); }
+        else if (k === "more") overlayMenu(o, x, y);
         else if (k === "dup") dupOverlay();
-        else if (k === "del") { push(); st.ov = st.ov.filter((q) => q !== o); st.selOv = null; draw(); }
+        else if (k === "del") { if (o.locked) return toast("This item is locked"); push(); st.ov = st.ov.filter((q) => q !== o); st.selOv = null; draw(); }
       }));
     }
     function guides(x, y) {
@@ -263,6 +265,7 @@
       e.preventDefault(); e.stopPropagation();
       const o = st.ov.find((x) => x.id == n.dataset.id); if (!o) return;
       if (st.selOv !== o.id) { st.selOv = o.id; st.sel = -1; drawSide(); drawTl(); paintOverlays(); }
+      if (o.locked) { toast("This item is locked. Unlock it from the right-click menu"); return; }
       push(); { const cb = $("#ctxbar", frame); if (cb) cb.style.display = "none"; }
       const fr = frame.getBoundingClientRect(), h = e.target.dataset.h || "";
       const sx = e.clientX, sy = e.clientY, o0 = { x: o.x, y: o.y, w: o.w || (o.kind === "image" ? 0.2 : 0), h: o.h, size: o.size }, sz = ovSize(o);
@@ -308,10 +311,12 @@
     }
     function nudge(dx, dy) {
       const o = st.ov.find((x) => x.id === st.selOv); if (!o) return false;
+      if (o.locked) return true;
       const z = ovSize(o); o.x = clamp(o.x + dx, 0, Math.max(0, 1 - z.w)); o.y = clamp(o.y + dy, 0, Math.max(0, 1 - z.h)); paintOverlays(); return true;
     }
     function align(o, how) {
-      const z = ovSize(o); push();
+      const z = ovSize(o), nd = ovNode(o.id), fr = ovl.getBoundingClientRect(); if (nd && fr.width) { const r = nd.getBoundingClientRect(); z.w = r.width / fr.width; z.h = r.height / fr.height; }
+      push();
       if (how === "l") o.x = 0.03; else if (how === "c") o.x = (1 - z.w) / 2; else if (how === "r") o.x = 1 - z.w - 0.03;
       else if (how === "t") o.y = 0.04; else if (how === "m") o.y = (1 - z.h) / 2; else if (how === "b") o.y = 1 - z.h - 0.04;
       o.x = clamp(o.x, 0, 1); o.y = clamp(o.y, 0, 1); paintOverlays();
@@ -1008,7 +1013,7 @@
       push(); st.clips.splice(i, 1, { ...c, id: uid++, end: src }, { ...c, id: uid++, start: src }); st.sel = i + 1; draw();
     }
     function del() {
-      if (st.selOv) { push(); st.ov = st.ov.filter((o) => o.id !== st.selOv); st.selOv = null; draw(); return; }
+      if (st.selOv) { const lo = st.ov.find((o) => o.id === st.selOv); if (lo && lo.locked) { toast("This item is locked"); return; } push(); st.ov = st.ov.filter((o) => o.id !== st.selOv); st.selOv = null; draw(); return; }
       if (st.sel < 0) return;
       if (st.clips.length < 2) { toast("The video needs at least one piece"); return; }
       push(); st.clips.splice(st.sel, 1); st.sel = Math.min(st.sel, st.clips.length - 1);
@@ -1064,15 +1069,48 @@
     }
     const smartItems = () => [{ head: "Smart" }, { label: "Remove silences", fn: () => smart("silence", $("[data-smart=silence]", side)) }, { label: "Speed up still screen", fn: () => smart("idle", $("[data-smart=idle]", side)) }, { label: "Find scenes", fn: () => smart("scenes", $("[data-smart=scenes]", side)) }];
     const addItems = (pos) => [{ head: "Add here" }, { label: "Text", fn: () => addOverlay("text", pos) }, { label: "Highlight", fn: () => addOverlay("box", pos) }, { label: "Blur", fn: () => addOverlay("blur", pos) }];
+    const STYLE_KEYS = ["color", "size", "style", "bg", "fill", "thick", "level", "mode", "opacity", "anim", "out", "shape", "color2"];
+    const copyOv = (o) => { st.clipOv = JSON.parse(JSON.stringify(o)); toast("Copied"); };
+    const pasteOv = () => {
+      if (!st.clipOv) return false; push();
+      const c = st.clipOv, L = c.end - c.start, n2 = { ...JSON.parse(JSON.stringify(c)), id: uid++, locked: false, start: Math.min(st.t, Math.max(0, total() - 0.5)), x: Math.min(c.x + 0.03, 0.95), y: Math.min(c.y + 0.04, 0.95) };
+      n2.end = Math.min(total(), n2.start + L); st.ov.push(n2); st.selOv = n2.id; st.sel = -1; draw(); return true;
+    };
+    const copyStyle = (o) => { st.clipSty = {}; STYLE_KEYS.forEach((k) => { if (o[k] !== undefined) st.clipSty[k] = o[k]; }); toast("Style copied"); };
+    const pasteStyle = (o) => { push(); STYLE_KEYS.forEach((k) => { if (st.clipSty[k] !== undefined && !(k === "shape" && o.kind !== "box")) o[k] = st.clipSty[k]; }); draw(); };
+    const zMove = (o, how) => {
+      const a = st.ov, i = a.indexOf(o); if (i < 0) return; push(); a.splice(i, 1);
+      a.splice(how === "front" ? a.length : how === "back" ? 0 : how === "up" ? Math.min(a.length, i + 1) : Math.max(0, i - 1), 0, o); draw();
+    };
+    const alignOv = (o, how) => {
+      push();
+      const size = () => { const nd = ovNode(o.id), fr = ovl.getBoundingClientRect(); if (nd && fr.width) { const r = nd.getBoundingClientRect(); return { w: r.width / fr.width, h: r.height / fr.height }; } return ovSize(o); };
+      const put = () => { const z = size();
+        if (how === "l") o.x = 0.02; else if (how === "c") o.x = (1 - z.w) / 2; else if (how === "r") o.x = 1 - z.w - 0.02;
+        else if (how === "t") o.y = 0.03; else if (how === "m") o.y = (1 - z.h) / 2; else if (how === "b") o.y = 1 - z.h - 0.03;
+        o.x = clamp(o.x, 0, Math.max(0, 1 - z.w)); o.y = clamp(o.y, 0, Math.max(0, 1 - z.h)); paintOverlays(); };
+      put(); put(); draw(); // twice: a text box can re-fit once it has moved
+    };
     function overlayMenu(o, x, y) {
       st.selOv = o.id; st.sel = -1; drawSide(); drawTl();
+      const i = st.ov.indexOf(o), top = i === st.ov.length - 1, bot = i === 0, vis = o.kind !== "sound";
       showMenu(x, y, [
-        { label: "Duplicate", fn: () => { push(); const n2 = { ...o, id: uid++, start: Math.min(o.start + 0.5, Math.max(0, total() - 0.5)), x: Math.min(o.x + 0.03, 0.95), y: Math.min(o.y + 0.04, 0.95) }; n2.end = Math.min(total(), n2.start + (o.end - o.start)); st.ov.push(n2); st.selOv = n2.id; draw(); } },
+        { label: "Copy", key: "Ctrl+C", fn: () => copyOv(o) },
+        ...(vis ? [{ label: "Copy style", fn: () => copyStyle(o) }] : []),
+        { label: "Paste", key: "Ctrl+V", off: !st.clipOv, fn: pasteOv },
+        ...(vis && st.clipSty ? [{ label: "Paste style", fn: () => pasteStyle(o) }] : []),
+        { label: "Duplicate", key: "Ctrl+D", fn: () => { push(); const n2 = { ...o, id: uid++, locked: false, start: Math.min(o.start + 0.5, Math.max(0, total() - 0.5)), x: Math.min(o.x + 0.03, 0.95), y: Math.min(o.y + 0.04, 0.95) }; n2.end = Math.min(total(), n2.start + (o.end - o.start)); st.ov.push(n2); st.selOv = n2.id; draw(); } },
+        { label: "Delete", key: "Del", danger: true, fn: () => { if (o.locked) return toast("This item is locked"); push(); st.ov = st.ov.filter((x2) => x2 !== o); st.selOv = null; draw(); } },
+        "-",
+        ...(vis ? [{ label: "Layer", sub: [
+          { label: "Bring to front", key: "Ctrl+Alt+]", off: top, fn: () => zMove(o, "front") }, { label: "Bring forward", key: "Ctrl+]", off: top, fn: () => zMove(o, "up") },
+          { label: "Send backward", key: "Ctrl+[", off: bot, fn: () => zMove(o, "down") }, { label: "Send to back", key: "Ctrl+Alt+[", off: bot, fn: () => zMove(o, "back") } ] },
+          { label: "Align", sub: [["Left", "l"], ["Centre", "c"], ["Right", "r"], ["Top", "t"], ["Middle", "m"], ["Bottom", "b"]].map(([nm, h]) => ({ label: nm, fn: () => alignOv(o, h) })) }] : []),
+        ...(vis ? [{ label: o.locked ? "Unlock" : "Lock", key: "Alt+Shift+L", fn: () => { push(); o.locked = !o.locked; draw(); } }] : []),
+        "-",
         { label: "Start at the playhead", fn: () => { push(); const L = o.end - o.start; o.start = st.t; o.end = Math.min(total(), o.start + L); draw(); } },
         { label: "Show until the end", fn: () => { push(); o.end = total(); draw(); } },
         { label: "Show for the whole video", fn: () => { push(); o.start = 0; o.end = total(); draw(); } },
-        ...(o.kind === "text" || o.kind === "box" ? [{ label: "Colour", sub: COLORS.map((c) => ({ label: `<i class="dotc" style="background:${c}"></i>${c === "#ffffff" ? "White" : c === "#ffcc00" ? "Yellow" : c === "#ff3b30" ? "Red" : c === "#34c759" ? "Green" : c === "#0a84ff" ? "Blue" : "Black"}${o.color === c ? "  ✓" : ""}`, fn: () => { push(); o.color = c; draw(); } })) }] : []),
-        "-", { label: "Delete", key: "Del", danger: true, fn: () => { push(); st.ov = st.ov.filter((x2) => x2 !== o); st.selOv = null; draw(); } },
       ]);
     }
     function clipMenu(i, ev) {
@@ -1164,6 +1202,10 @@
       else if (e.key === "Delete" || e.key === "Backspace") del();
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "z") { e.preventDefault(); undo(); }
       else if (e.key === "Escape") { if ($(".ctx", el)) closeMenu(); else if (st.selOv) { st.selOv = null; draw(); } else if ($(".rcp", el)) closeRecipes(); else closeEditor(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "c" && st.selOv) { e.preventDefault(); const o = st.ov.find((x) => x.id === st.selOv); if (o) copyOv(o); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") { e.preventDefault(); pasteOv(); }
+      else if ((e.ctrlKey || e.metaKey) && (e.key === "]" || e.key === "[") && st.selOv) { e.preventDefault(); const o = st.ov.find((x) => x.id === st.selOv); if (o) zMove(o, e.key === "]" ? (e.altKey ? "front" : "up") : (e.altKey ? "back" : "down")); }
+      else if (e.altKey && e.shiftKey && e.key.toLowerCase() === "l" && st.selOv) { e.preventDefault(); const o = st.ov.find((x) => x.id === st.selOv); if (o) { push(); o.locked = !o.locked; draw(); } }
       else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "d") { e.preventDefault(); dupOverlay(); }
       else if (st.selOv && (st.ov.find((x) => x.id === st.selOv) || {}).kind !== "sound" && e.key.startsWith("Arrow")) { e.preventDefault(); const k = e.shiftKey ? 0.02 : 0.004; if (e.key === "ArrowLeft") nudge(-k, 0); else if (e.key === "ArrowRight") nudge(k, 0); else if (e.key === "ArrowUp") nudge(0, -k); else nudge(0, k); }
       else if (e.key === "ArrowLeft") { setPlay(false); seek(st.t - (e.shiftKey ? 5 : 1 / 30)); }
