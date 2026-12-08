@@ -28,6 +28,7 @@ pub struct AppState {
     session: Mutex<Option<Session>>,
     phase: Mutex<String>, // idle | countdown | recording | paused | saving
     voice: Mutex<Option<(recorder::audio::AudioRec, recorder::audio::Levels)>>,
+    mictest: Mutex<Option<(recorder::audio::AudioRec, recorder::audio::Levels, std::time::Instant)>>,
 }
 
 type R<T> = Result<T, String>;
@@ -267,6 +268,7 @@ fn do_start(app: &AppHandle) -> R<()> {
         Ok(x) => x,
         Err(e) => return fail(app, e2s(e)),
     };
+    stop_mic_check(app);
     session.warm_audio(); // microphone and speakers start listening while the countdown runs
     for n in (1..=s.countdown).rev() {
         let _ = app.emit("rec:countdown", n);
@@ -363,19 +365,24 @@ fn do_stop(app: &AppHandle) -> R<()> {
     if ph != "recording" && ph != "paused" {
         return Ok(());
     }
-    set_phase(app, "saving");
+    // The picture is already on disk; what is left (joining sound and picture) runs in the background.
+    // The capsule goes away at once and a new recording can start while this one is finishing.
+    set_phase(app, "idle");
     let session = st.session.lock().take();
     let out_dir = PathBuf::from(st.settings.lock().out_dir.clone());
     let open_after = st.settings.lock().open_after;
     let app2 = app.clone();
+    close_capsule(app);
+    let _ = app.emit("rec:saving", true);
+    if open_after {
+        show_main(app);
+    }
     std::thread::spawn(move || {
-        let _ = app2.emit("rec:saving", true);
         let out = unique_path(&out_dir, &timestamp_name(), "mp4");
         let result: Result<Report, String> = match session {
             Some(s) => s.finish(&out).map_err(e2s),
             None => Err("No active recording".into()),
         };
-        close_capsule(&app2);
         match result {
             Ok(rep) => {
                 library::write_meta(Path::new(&rep.path), &rep.markers, &rep.cursor);
@@ -384,10 +391,6 @@ fn do_stop(app: &AppHandle) -> R<()> {
             Err(e) => {
                 let _ = app2.emit("rec:error", &e);
             }
-        }
-        set_phase(&app2, "idle");
-        if open_after {
-            show_main(&app2);
         }
     });
     Ok(())
@@ -683,6 +686,49 @@ fn voice_start(state: State<'_, AppState>) -> R<()> {
     *g = Some((rec, levels));
     Ok(())
 }
+#[derive(serde::Serialize)]
+struct MicState {
+    level: f32,
+    /// the microphone has delivered sound: it is awake and usable
+    ready: bool,
+    secs: f64,
+}
+/// Listens to the chosen microphone before recording, the way other recorders do, so a sleepy or wrong device is
+/// seen now and not after the countdown. Nothing is kept.
+#[tauri::command]
+fn mic_check_start(state: State<'_, AppState>) -> R<()> {
+    let mut g = state.mictest.lock();
+    if g.is_some() || state.session.lock().is_some() || *state.phase.lock() != "idle" {
+        return Ok(());
+    }
+    let s = state.settings.lock().clone();
+    if !s.mic {
+        return Ok(());
+    }
+    let dir = std::env::temp_dir().join("recora-mictest");
+    let _ = std::fs::create_dir_all(&dir);
+    let levels = recorder::audio::Levels::new();
+    let rec = recorder::audio::AudioRec::start(recorder::audio::AudioSpec { mic: true, mic_device: s.mic_device.clone(), system: false }, dir, 0, std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), levels.clone());
+    *g = Some((rec, levels, std::time::Instant::now()));
+    Ok(())
+}
+#[tauri::command]
+fn mic_check_level(state: State<'_, AppState>) -> Option<MicState> {
+    state.mictest.lock().as_ref().map(|(r, l, t)| MicState { level: recorder::audio::Levels::get(&l.mic), ready: r.mic_ready.load(std::sync::atomic::Ordering::Relaxed), secs: t.elapsed().as_secs_f64() })
+}
+fn stop_mic_check(app: &AppHandle) {
+    let taken = app.state::<AppState>().mictest.lock().take();
+    if let Some((rec, _, _)) = taken {
+        std::thread::spawn(move || {
+            let _ = rec.stop();
+            let _ = std::fs::remove_dir_all(std::env::temp_dir().join("recora-mictest"));
+        });
+    }
+}
+#[tauri::command]
+fn mic_check_stop(app: AppHandle) {
+    stop_mic_check(&app);
+}
 /// How loud the microphone is right now (0 to 1), so the person can see it is working.
 #[tauri::command]
 fn voice_level(state: State<'_, AppState>) -> f32 {
@@ -932,7 +978,7 @@ pub fn run() {
             let path = dir.join("settings.json");
             let s = Settings::load(&path);
             let _ = std::fs::create_dir_all(&s.out_dir);
-            app.manage(AppState { settings: Mutex::new(s), settings_path: path, session: Mutex::new(None), phase: Mutex::new("idle".into()), voice: Mutex::new(None) });
+            app.manage(AppState { settings: Mutex::new(s), settings_path: path, session: Mutex::new(None), phase: Mutex::new("idle".into()), voice: Mutex::new(None), mictest: Mutex::new(None) });
             register_hotkeys(app.handle());
             recorder::warm_up();
             let open = MenuItem::with_id(app, "open", "Open Recora", true, None::<&str>)?;
@@ -968,7 +1014,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_settings, set_settings, get_phase, get_sources, source_preview, island_size, pick_zone, zone_done, list_apps, launch_app, preflight, start_recording, stop_recording, cancel_recording, toggle_pause, toggle_mute,
-            add_marker, pick_region, region_done, region_cancel, lib_list, lib_rename, lib_delete, lib_trim, lib_export, edit_export, edit_strip, edit_wave, voice_start, voice_stop, voice_level, edit_analyze, edit_analyze_quick, edit_plan, edit_cursor, cap_status, cap_set_dir, cap_dir, cap_download, cap_cancel, cap_run, cap_words, cap_save, edit_probe, ai_edit, ai_test, ai_models, ai_estimate, open_url, reveal,
+            add_marker, pick_region, region_done, region_cancel, lib_list, lib_rename, lib_delete, lib_trim, lib_export, edit_export, edit_strip, edit_wave, voice_start, voice_stop, voice_level, mic_check_start, mic_check_level, mic_check_stop, edit_analyze, edit_analyze_quick, edit_plan, edit_cursor, cap_status, cap_set_dir, cap_dir, cap_download, cap_cancel, cap_run, cap_words, cap_save, edit_probe, ai_edit, ai_test, ai_models, ai_estimate, open_url, reveal,
             open_file, open_folder
         ])
         .run(tauri::generate_context!())

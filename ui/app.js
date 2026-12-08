@@ -42,6 +42,7 @@
     if (p === "library") { newClip = false; $$(".dot")[1].hidden = true; refreshLib(); }
     if (p === "record") preflight();
     if (p === "editor") { refreshLib(); }
+    syncMicCheck();
   }
 
   // ---------------------------------------------------------------- record page
@@ -117,6 +118,7 @@
       <div class="label">Sound</div>
       <div class="group">
         ${row("mic", "Microphone", "", "mic", mics, "#ff9500")}
+        ${S.mic ? `<div class="micchk" id="micchk"><i class="mb"><b id="mbar"></b></i><span id="mtxt">Checking the microphone…</span></div>` : ""}
         ${SRC.platform === "windows" ? row("speaker", "System sound", "", "system_audio", "", "#ff2d55") : ""}
       </div>
       <div class="label">Picture</div>
@@ -137,9 +139,30 @@
       ${S.source_kind !== "window" ? `<p class="foot" style="text-align:center;margin-top:22px">Video from apps like Apple TV and Netflix is protected by Windows and may record as black.</p>` : ""}
     </div>
     <div class="start"><button class="startbtn ${phase !== "idle" ? "busy" : ""}" id="go-rec">Start recording</button><small>or press <kbd>${esc(S.hotkey_toggle)}</kbd> from any app</small></div>`;
-    wireRecord(); wireHero();
+    wireRecord(); wireHero(); syncMicCheck();
     if (pv.key !== srcKey() || !pv.url) loadPreview();
   }
+  // Listens to the microphone while the Record page is open, so a sleepy or wrong device shows up now and not after the countdown.
+  let micTimer = 0, micOn = false, micSeen = 0;
+  function micPaint(m) {
+    const bar = $("#mbar"), txt = $("#mtxt"); if (!bar || !txt) return;
+    const lv = m ? Math.min(1, m.level * 1.6) : 0; bar.style.width = lv * 100 + "%";
+    const box = $("#micchk"); let cls = "", msg;
+    if (m && m.level > 0.02) micSeen = Date.now();
+    if (!m) msg = "Checking the microphone…";
+    else if (!m.ready) { msg = m.secs > 4 ? "This microphone is not answering. Check it is plugged in, switched on and not muted, or choose another one." : "Waking the microphone…"; cls = m.secs > 4 ? "bad" : ""; }
+    else if (Date.now() - micSeen < 2500) { msg = "Microphone ready"; cls = "ok"; }
+    else { msg = "Microphone ready. Say something to see the level."; cls = "ok"; }
+    txt.textContent = msg; if (box) box.className = "micchk " + cls;
+  }
+  function syncMicCheck() {
+    const want = page === "record" && S.mic && phase === "idle" && !document.hidden && !!$("#micchk");
+    if (want && !micOn) {
+      micOn = true; micSeen = 0; invoke("mic_check_start").catch(() => {});
+      micTimer = setInterval(async () => { if (!$("#micchk") || document.hidden) return syncMicCheck(); try { micPaint(await invoke("mic_check_level")); } catch (e) {} }, 90);
+    } else if (!want && micOn) { micOn = false; clearInterval(micTimer); invoke("mic_check_stop").catch(() => {}); }
+  }
+  document.addEventListener("visibilitychange", () => syncMicCheck());
   function wireRecord() {
     const root = $("#p-record");
     $$("[data-sw]", root).forEach((b) => (b.onclick = () => set(b.dataset.sw, !S[b.dataset.sw])));
@@ -149,7 +172,7 @@
     })));
     const pa = $("#pick-app", root); if (pa) pa.onclick = openAppPicker;
     const mon = $("#mon", root); if (mon) mon.onchange = () => set("monitor", +mon.value);
-    const md = $("#mic-dev", root); if (md) md.onchange = () => set("mic_device", md.value, false);
+    const md = $("#mic-dev", root); if (md) md.onchange = async () => { await set("mic_device", md.value, false); if (micOn) { micOn = false; clearInterval(micTimer); await invoke("mic_check_stop").catch(() => {}); syncMicCheck(); } };
     const dr = $("#draw-region", root); if (dr) dr.onclick = () => invoke("pick_region").catch((e) => toast(e, true));
     $("#pick-blur", root).onclick = openBlurPicker;
     $("#blur-flip", root).onclick = (e) => { e.stopPropagation(); set("blur_apps_on", !S.blur_apps_on); toast(S.blur_apps_on ? "Chat apps will be blurred" : "Chat apps will be recorded as they are"); };
@@ -552,9 +575,18 @@
     SRC = await invoke("get_sources");
     phase = await invoke("get_phase");
     render(); go("record");
-    listen("rec:phase", (p) => { phase = p; if (p === "idle") renderRecord(); else $("#go-rec") && $("#go-rec").classList.add("busy"); });
-    listen("rec:error", (m) => { toast(m, true); phase = "idle"; renderRecord(); });
+    listen("rec:phase", (p) => { phase = p; if (p === "idle") renderRecord(); else { $("#go-rec") && $("#go-rec").classList.add("busy"); syncMicCheck(); } });
+    let saveT0 = 0, saveTimer = 0;
+    const saveBanner = (on) => {
+      let b = $("#savebar"); clearInterval(saveTimer);
+      if (!on) { if (b) b.remove(); return; }
+      if (!b) { b = document.createElement("div"); b.id = "savebar"; b.className = "savebar"; document.body.appendChild(b); }
+      saveT0 = Date.now(); const tick = () => { const n = Math.round((Date.now() - saveT0) / 1000); b.innerHTML = `<span class="spin"></span><span>Finishing your recording… ${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")}</span><small>You can keep working or start another recording</small>`; }; tick(); saveTimer = setInterval(tick, 1000);
+    };
+    listen("rec:saving", () => saveBanner(true));
+    listen("rec:error", (m) => { saveBanner(false); toast(m, true); phase = "idle"; renderRecord(); });
     listen("rec:done", async (rep) => {
+      saveBanner(false);
       newClip = true; $$(".dot")[1].hidden = false;
       await refreshLib();
       const it = lib.find((x) => x.path === rep.path);

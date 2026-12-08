@@ -17,13 +17,32 @@ pub struct Report {
     pub cursor: Vec<[f32; 4]>,
 }
 
+/// Longest late start of the picture, and longest still ending, that are absorbed without re-encoding.
+const QUICK_LEAD: f64 = 0.6;
+const QUICK_TAIL: f64 = 1.5;
+
 fn mux_segment(seg: &Seg, idx: usize, dir: &Path, notes: &mut Vec<String>) -> Result<PathBuf> {
     let vdur = ffmpeg::duration(&seg.video).unwrap_or(0.0);
-    let target = seg.wall.max(0.2);
-    let lead = seg.lead.max(0.0);
+    let mut target = seg.wall.max(0.2);
+    // Re-encoding a long recording is what makes saving slow, so it is only done when really needed:
+    // a picture that arrives a fraction of a second late is absorbed by trimming the sound's start,
+    // and a still screen for the last second or two is absorbed by trimming its end.
+    let mut lead = seg.lead.max(0.0);
+    let mut mic_off = seg.mic_offset;
+    let mut sys_off = seg.sys_offset;
+    if lead > 0.0 && lead <= QUICK_LEAD {
+        mic_off -= lead;
+        sys_off -= lead;
+        target = (target - lead).max(0.2);
+        lead = 0.0;
+    }
+    let gap = (target - vdur - lead).max(0.0);
+    if gap > 0.0 && gap <= QUICK_TAIL {
+        target = (target - gap).max(0.2);
+    }
     let gap = (target - vdur - lead).max(0.0);
     let pad = gap > 0.5; // the picture stopped changing: hold the last frame for the missing time
-    let audios: Vec<(&PathBuf, f64)> = [(seg.mic.as_ref(), seg.mic_offset), (seg.sys.as_ref(), seg.sys_offset)]
+    let audios: Vec<(&PathBuf, f64)> = [(seg.mic.as_ref(), mic_off), (seg.sys.as_ref(), sys_off)]
         .into_iter()
         .filter_map(|(p, o)| p.filter(|p| p.exists()).map(|p| (p, o)))
         .collect();
@@ -67,7 +86,7 @@ fn mux_segment(seg: &Seg, idx: usize, dir: &Path, notes: &mut Vec<String>) -> Re
         a.extend(["-map".into(), "[aout]".into(), "-c:a".into(), "aac".into(), "-b:a".into(), "192k".into()]);
     }
     if pad || lead > 0.0 {
-        a.extend(["-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-pix_fmt", "yuv420p"].map(String::from));
+        a.extend(["-c:v", "libx264", "-preset", "ultrafast", "-crf", "20", "-pix_fmt", "yuv420p"].map(String::from));
     } else {
         a.extend(["-c:v".into(), "copy".into()]);
     }
