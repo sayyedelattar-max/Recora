@@ -148,7 +148,8 @@
       const fin = mo && o.anim && o.anim !== "none" && on ? clamp((st.t - o.start) / 0.3, 0, 1) : 1, fout = mo && o.out && o.out !== "none" && on ? clamp((o.end - st.t) / 0.3, 0, 1) : 1;
       const dy = (o.anim === "slide" ? (1 - fin) : 0) + (o.out === "slide" ? (1 - fout) : 0);
       const pop = o.kind === "text" && o.anim === "pop" ? 0.6 + 0.4 * fin : 1;
-      n.style.transform = dy || pop !== 1 ? `translateY(${(dy * H * 0.04).toFixed(1)}px) scale(${pop})` : ""; n.style.transformOrigin = "0 0";
+      const rot = o.rot && o.kind !== "blur" && o.kind !== "zoom" ? `rotate(${o.rot}deg) ` : "";
+      n.style.transform = rot || dy || pop !== 1 ? rot + (dy || pop !== 1 ? `translateY(${(dy * H * 0.04).toFixed(1)}px) scale(${pop})` : "") : ""; n.style.transformOrigin = rot ? "50% 50%" : "0 0";
       const an = fin * fout;
       if (o.kind === "text") {
         const style = o.style || (o.bg === false ? "plain" : "box"), col = o.color || "#ffffff", c2 = o.color2 || (style === "banner" ? "#0a84ff" : "#000000");
@@ -190,11 +191,13 @@
         if (!n) {
           n = document.createElement("div"); n.dataset.id = o.id; if (o.kind === "text") n.dir = "auto";
           const hs = o.kind === "text" || o.kind === "image" || o.shape === "arrow" || o.shape === "line" ? HANDLES.filter((h) => h.length === 2) : HANDLES;
-          n.innerHTML = (o.kind === "text" ? `<span class="tx"></span>` : o.kind === "image" ? `<img draggable="false" alt="">` : o.kind === "box" ? `<span class="art"></span>` : "") + hs.map((h) => `<i class="hd ${h}" data-h="${h}"></i>`).join("");
+          const turnable = (o.kind === "text" && o.style !== "banner") || o.kind === "image" || (o.kind === "box" && o.shape !== "spot");
+          n.innerHTML = (o.kind === "text" ? `<span class="tx"></span>` : o.kind === "image" ? `<img draggable="false" alt="">` : o.kind === "box" ? `<span class="art"></span>` : "") + hs.map((h) => `<i class="hd ${h}" data-h="${h}"></i>`).join("") + (turnable ? `<i class="hd rot" data-h="rot" title="Turn"></i>` : "");
           n.onpointerdown = (e) => dragOverlay(e, n);
           ovl.appendChild(n);
         }
         have.delete(String(o.id)); styleOv(n, o, H);
+        if (o.rot && (o.kind === "text" || o.kind === "image")) { const z = ovSize(o); o.mw = z.w; o.mh = z.h; }
         // spotlight: the dimming layer sits under the controls
         if (o.kind === "box" && o.shape === "spot") {
           const on = st.t >= o.start && st.t <= o.end + 0.001; let s = haveS.get(String(o.id)); if (!s) { s = document.createElement("i"); s.dataset.id = o.id; spl.appendChild(s); }
@@ -231,7 +234,7 @@
       h += sep + b("lock", o.locked ? "🔒" : "🔓", o.locked ? "Unlock" : "Lock", o.locked) + b("dup", "⧉", "Duplicate") + b("del", I("trash"), "Delete") + b("more", "•••", "More");
       bar.innerHTML = h;
       const fr = frame.getBoundingClientRect(), nr = n.getBoundingClientRect(), bw = bar.offsetWidth, bh = bar.offsetHeight;
-      let top = nr.top - fr.top - bh - 8; if (top < 4) top = Math.min(nr.bottom - fr.top + 8, fr.height - bh - 4);
+      const hasRot = !!$(".hd.rot", n); let top = nr.top - fr.top - bh - 8 - (hasRot ? 32 : 0); if (top < 4) top = Math.min(nr.bottom - fr.top + 8 + (hasRot ? 6 : 0), fr.height - bh - 4);
       bar.style.top = Math.max(4, top) + "px"; bar.style.left = clamp(nr.left - fr.left + nr.width / 2 - bw / 2, 4, Math.max(4, fr.width - bw - 4)) + "px";
       const at = (btn) => { const r = btn.getBoundingClientRect(); return [r.left, r.bottom + 6]; };
       bar.onpointerdown = (e) => e.stopPropagation();
@@ -273,7 +276,12 @@
       const mv = (ev) => {
         const dx = (ev.clientX - sx) / fr.width, dy = (ev.clientY - sy) / fr.height, free = ev.altKey;
         let gx = null, gy = null;
-        if (!h) {                                              // move
+        if (h === "rot") {                                     // turn around the middle
+          const r = n.getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+          let a = Math.atan2(ev.clientY - cy, ev.clientX - cx) * 180 / Math.PI + 90; a = ((a + 180) % 360 + 360) % 360 - 180;
+          const near = Math.round(a / 15) * 15; if (ev.shiftKey || Math.abs(a - near) < 3) a = near;
+          o.rot = Math.round(a * 10) / 10; if (o.rot === 0) delete o.rot;
+        } else if (!h) {                                       // move
           let x = o0.x + dx, y = o0.y + dy;
           if (!free) {
             const sxn = [x, x + sz.w / 2, x + sz.w].map((v, i) => [snap1(v, LINES, tolX), i]).filter((a) => a[0] != null)[0];
@@ -306,7 +314,7 @@
         }
         guides(gx, gy); styleOv(n, o, frame.clientHeight || 360);
       };
-      const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); guides(null, null); drawSide(); ctxBar(); };
+      const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); window.removeEventListener("pointercancel", up); guides(null, null); drawSide(); paintOverlays(); };
       window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up); window.addEventListener("pointercancel", up);
     }
     function nudge(dx, dy) {
@@ -549,6 +557,8 @@
     const STEPS = {
       silence: { label: "Remove silences", hint: "Cuts pauses and joins what is left", params: [N("min", "Pauses longer than", "s", 0.8, 0.3, 3, 0.1), N("pad", "Keep around speech", "s", 0.15, 0, 0.6, 0.05)],
         async run(p) { const A = await analysis(); if (quietMsg(A)) return "Skipped: " + quietMsg(A).split(".")[0].toLowerCase(); const r = A.silences.filter(([a, b]) => b - a >= p.min).map(([a, b]) => [a < 0.3 ? 0 : a + p.pad, b >= dur - 0.3 ? dur : b - p.pad]).filter(([a, b]) => b > a); if (!r.length) return "No silences"; cutRanges(r); return `${r.length} silent ${r.length === 1 ? "part" : "parts"} removed`; } },
+      smartzoom: { label: "Zoom on clicks", hint: "A gentle zoom wherever you clicked", params: [N("level", "Strength (1 light to 3 strong)", "", 2, 1, 3, 1)],
+        async run(p) { const n = smartZoom(p.level); return n ? `${n} zooms added` : "No clicks recorded, skipped"; } },
       polish: { label: "Tidy up", hint: "Removes dead air and fast-forwards waiting, with a safe limit", params: [],
         async run() { const pl = await planFor(); if (!pl.cuts.length && !pl.fast.length) return "Already tight"; applyPlan(pl); return `${pl.cuts.length} dead ${pl.cuts.length === 1 ? "part" : "parts"} removed, ${pl.fast.length} still ${pl.fast.length === 1 ? "moment" : "moments"} sped up`; } },
       idle: { label: "Speed up still screen", hint: "Fast-forwards while nothing changes", params: [N("speed", "Speed", "×", 4, 2, 8, 1), N("min", "Still for longer than", "s", 2, 1, 10, 0.5)],
@@ -758,6 +768,24 @@
     }
     // the left or right button going down, in recording time
     const clicksSrc = () => { const o = []; let prev = 0; for (const p of st.cur) { if (p[3] && !prev) o.push([p[0], p[1], p[2]]); prev = p[3]; } return o; };
+    // Smart zoom: a gentle zoom on the places the person clicked. Optional, and it only ever adds ordinary zoom items that can be edited or deleted.
+    function smartZoom(level) {
+      const z = [0, 1.5, 2, 2.6][level] || 2, w = 1 / z, h = 1 / z, T = total();
+      const cl = clicksSrc().map(([t, x, y]) => [srcToTl(t), x, y]).filter((a) => a[0] != null).sort((a, b) => a[0] - b[0]);
+      if (!cl.length) return 0;
+      st.ov = st.ov.filter((o) => !o.auto);
+      const made = []; let last = null;
+      for (const [t, x, y] of cl) {
+        if (last && t <= last.end) {
+          if (x >= last.x && x <= last.x + last.w && y >= last.y && y <= last.y + last.h) { last.end = r2(Math.min(T, t + 1.8)); continue; }
+          last.end = r2(Math.max(last.start + 0.8, t - 0.2));
+        }
+        const s0 = Math.max(last ? last.end : 0, t - 0.5); if (T - s0 < 0.8) continue;
+        last = { id: uid++, kind: "zoom", auto: true, start: r2(s0), end: r2(Math.min(T, t + 2.2)), x: clamp(x - w / 2, 0, 1 - w), y: clamp(y - h / 2, 0, 1 - h), w, h, text: "", size: 0.06, color: "#ffffff", level: 2, bg: true };
+        made.push(last); if (made.length >= 40) break;
+      }
+      made.forEach((o) => st.ov.push(o)); return made.length;
+    }
     const FR_KINDS = [["", "Off"], ["color", "Colour"], ["gradient", "Gradient"], ["image", "Picture"], ["blur", "Blurred"]];
     const FR_GRAD = [["#1d2b64", "#f8cdda"], ["#0f2027", "#2c5364"], ["#ff9966", "#ff5e62"], ["#4776e6", "#8e54e9"], ["#134e5e", "#71b280"], ["#232526", "#414345"]];
     const fseg2 = (k, list, cur) => `<div class="seg fit">${list.map(([v, n]) => `<button data-fr="${k}" data-v="${v}" class="${cur === v ? "on" : ""}">${n}</button>`).join("")}</div>`;
@@ -893,6 +921,7 @@
       const n = clicksSrc().length, f = st.cfx;
       return `<div class="label sm">Mouse</div><div class="card"><div class="row2"><span>Ring on every click</span><button class="switch${f.rings ? " on" : ""}" data-cfx="rings" role="switch" aria-checked="${f.rings}"></button></div>
         <div class="row2"><span>Soft glow around the mouse</span><button class="switch${f.halo ? " on" : ""}" data-cfx="halo" role="switch" aria-checked="${f.halo}"></button></div>
+        <div class="row2" style="align-items:flex-start"><span>Zoom in on clicks<br><small class="ai-note">Optional. Adds ordinary zooms you can edit or delete</small></span><div class="seg fit"><button data-sz="1">Light</button><button data-sz="2">Medium</button><button data-sz="3">Strong</button>${st.ov.some((o) => o.auto) ? `<button data-sz="0">Remove</button>` : ""}</div></div>
         <p class="ai-note" style="margin:6px 0 0">${n ? n + (n === 1 ? " click" : " clicks") + " found. Click a dot on the Mouse row to zoom in on it." : "No clicks were recorded."}</p></div>`;
     }
     // YouTube chapters: the first must start at 0:00, there must be at least three, and each at least ten seconds long
@@ -933,6 +962,7 @@
     function wireCards() {
       $$("[data-goto]", side).forEach((b) => (b.onclick = () => { seek(+b.dataset.goto); if (b.dataset.gid) st.selOv = +b.dataset.gid; else if (b.dataset.gci) st.sel = +b.dataset.gci; drawSide(); drawTl(); }));
       wireFrame(); wireChapters(); wireCaps();
+      $$("[data-sz]", side).forEach((b) => (b.onclick = () => { push(); if (b.dataset.sz === "0") { st.ov = st.ov.filter((o) => !o.auto); draw(); toast("Automatic zooms removed"); return; } const n = smartZoom(+b.dataset.sz); if (!n) { hist.pop(); toast("No clicks to zoom on in this recording"); return; } st.selOv = null; draw(); toast(`${n} ${n === 1 ? "zoom" : "zooms"} added. Play it back, and delete any you do not want`); }));
       $$("[data-cfx]", side).forEach((b) => (b.onclick = () => { push(); st.cfx[b.dataset.cfx] = !st.cfx[b.dataset.cfx]; drawSide(); paintFx(); }));
       $$("[data-aud]", side).forEach((b) => (b.onclick = () => { push(); st[b.dataset.aud] = !st[b.dataset.aud]; drawSide(); }));
       $$("[data-fd]", side).forEach((b) => (b.onclick = () => { push(); st[b.dataset.fd] = +b.dataset.v; drawSide(); }));
@@ -1028,7 +1058,7 @@
       const project = {
         input: it.path, preset: st.preset, transition: { kind: st.trans.kind === "none" ? "" : st.trans.kind, dur: st.trans.dur },
         clips: st.clips.map((c) => ({ start: r2(c.start), end: r2(c.end), speed: c.speed })),
-        overlays: st.ov.filter((o) => o.kind !== "sound").map((o) => ({ kind: o.kind, start: Math.max(0, shift(o.start)), end: Math.max(0.2, shift(o.end)), x: o.x, y: o.y, w: o.w || 0, h: o.h || 0, text: o.text || "", size: o.size || 0, color: o.color || "", level: o.level || 2, bg: o.bg !== false, shape: o.shape || "", fill: o.fill || 0, thick: o.thick || 0, flipx: !!o.flipx, flipy: !!o.flipy, style: o.style || "", color2: o.color2 || "", mode: o.mode || "", path: o.path || "", opacity: o.opacity || 0, anim: o.anim && o.anim !== "none" ? o.anim : "", out: o.out && o.out !== "none" ? o.out : "" })),
+        overlays: st.ov.filter((o) => o.kind !== "sound").map((o) => ({ kind: o.kind, start: Math.max(0, shift(o.start)), end: Math.max(0.2, shift(o.end)), x: o.x, y: o.y, w: o.rot && o.mw ? o.mw : o.w || 0, h: o.rot && o.mh ? o.mh : o.h || 0, text: o.text || "", size: o.size || 0, color: o.color || "", level: o.level || 2, bg: o.bg !== false, shape: o.shape || "", fill: o.fill || 0, thick: o.thick || 0, flipx: !!o.flipx, flipy: !!o.flipy, style: o.style || "", color2: o.color2 || "", mode: o.mode || "", path: o.path || "", opacity: o.opacity || 0, anim: o.anim && o.anim !== "none" ? o.anim : "", out: o.out && o.out !== "none" ? o.out : "", rot: o.rot || 0 })),
         sounds: st.ov.filter((o) => o.kind === "sound").map((o) => ({ kind: o.snd, path: o.path || "", fx: o.fx || "", start: Math.max(0, shift(o.start)), end: Math.max(0, shift(o.start)) + Math.max(0, o.end - o.start), vol: o.vol || 1, fade: o.fade || 0, repeat: !!o.repeat, music: !!o.music, voice: !!o.voice })),
         frame: st.fr.kind && (st.fr.kind !== "image" || st.fr.path) ? { kind: st.fr.kind, color: st.fr.color, color2: st.fr.color2, path: st.fr.path || "", pad: st.fr.pad, radius: st.fr.radius, shadow: st.fr.shadow } : null,
         denoise: st.dn, mute_orig: st.muteOrig, cursor_fx: cursorFx(), captions: capsOut(shift), duck: st.duck, fade_in: st.fi, fade_out: st.fo,
@@ -1105,6 +1135,7 @@
         ...(vis ? [{ label: "Layer", sub: [
           { label: "Bring to front", key: "Ctrl+Alt+]", off: top, fn: () => zMove(o, "front") }, { label: "Bring forward", key: "Ctrl+]", off: top, fn: () => zMove(o, "up") },
           { label: "Send backward", key: "Ctrl+[", off: bot, fn: () => zMove(o, "down") }, { label: "Send to back", key: "Ctrl+Alt+[", off: bot, fn: () => zMove(o, "back") } ] },
+          { label: "Rotate", sub: [{ label: "Turn 90° right", fn: () => { push(); o.rot = (((o.rot || 0) + 90) % 360 + 360) % 360; if (o.rot > 180) o.rot -= 360; if (o.rot === 0) delete o.rot; draw(); } }, { label: "Turn 90° left", fn: () => { push(); o.rot = (((o.rot || 0) - 90) % 360 + 360) % 360; if (o.rot > 180) o.rot -= 360; if (o.rot === 0) delete o.rot; draw(); } }, { label: "Back to straight", off: !o.rot, fn: () => { push(); delete o.rot; draw(); } }] },
           { label: "Align", sub: [["Left", "l"], ["Centre", "c"], ["Right", "r"], ["Top", "t"], ["Middle", "m"], ["Bottom", "b"]].map(([nm, h]) => ({ label: nm, fn: () => alignOv(o, h) })) }] : []),
         ...(vis ? [{ label: o.locked ? "Unlock" : "Lock", key: "Alt+Shift+L", fn: () => { push(); o.locked = !o.locked; draw(); } }] : []),
         "-",
@@ -1150,7 +1181,7 @@
       const c = () => v.remove(); $("#kx", v).onclick = c; v.addEventListener("mousedown", (ev) => { if (ev.target === v) c(); });
     }
     const menuDefs = () => ({
-      File: [{ label: "Open another video…", fn: () => { closeEditor(); window.__pickVideo && window.__pickVideo(); } }, { label: "Export", key: "", fn: go }, { label: "Export as", sub: PRESETS.map(([k, n]) => ({ label: n, fn: () => { st.preset = k; draw(); go(); } })) }, "-", { label: "Close editor", key: "Esc", fn: closeEditor }],
+      File: [{ label: "Start over (discard my edits)", fn: () => { if (!confirm("Discard every edit made to this recording and start again from the original?")) return; hasFile = false; alive = false; invoke("proj_clear", { path: it.path }).catch(() => {}); closeEditor(); window.openEditor(it, onDone, opts); } }, "-", { label: "Open another video…", fn: () => { closeEditor(); window.__pickVideo && window.__pickVideo(); } }, { label: "Export", key: "", fn: go }, { label: "Export as", sub: PRESETS.map(([k, n]) => ({ label: n, fn: () => { st.preset = k; draw(); go(); } })) }, "-", { label: "Close editor", key: "Esc", fn: closeEditor }],
       Edit: [{ label: "Undo", key: "Ctrl+Z", off: !hist.length, fn: undo }, "-", { label: "Split at the playhead", key: "S", fn: split }, { label: "Delete selected", key: "Del", fn: del }, "-", { label: "Delete everything before the playhead", fn: () => trimHere("before") }, { label: "Delete everything after the playhead", fn: () => trimHere("after") }],
       Clip: [{ label: "Duplicate", off: st.sel < 0, fn: () => dupClip(st.sel) }, { label: "Speed", off: st.sel < 0, sub: st.sel >= 0 ? speedItems(st.clips[st.sel]) : [] }, { label: "Move left", off: st.sel <= 0, fn: () => moveClip(st.sel, -1) }, { label: "Move right", off: st.sel < 0 || st.sel >= st.clips.length - 1, fn: () => moveClip(st.sel, 1) }, "-", { label: "Transition between pieces", sub: TRANS.map(([k, n]) => ({ label: n + (st.trans.kind === k ? "  ✓" : ""), fn: () => { push(); st.trans.kind = k; draw(); } })) }],
       Add: [{ label: "Record voice-over", fn: () => recordVoice() }, "-", { label: "Text", fn: () => addOverlay("text") }, { label: "Highlight box", fn: () => addOverlay("box") }, { label: "Blur area", fn: () => addOverlay("blur") }],
@@ -1214,6 +1245,29 @@
     };
     document.addEventListener("keydown", key, true);
     new ResizeObserver(() => { drawTl(); paintOverlays(); }).observe(tlEl);
+    // ---------------------------------------------------------------- saved edits
+    // Everything done to a recording is kept beside it and comes back when it is opened again.
+    const projState = () => JSON.stringify({ v: 1, dur, c: st.clips, o: st.ov, t: st.trans, i: st.intro, u: st.outro, a: [st.dn, st.duck, st.fi, st.fo], f: st.fr, m: st.muteOrig, fx: st.cfx, ch: st.chap, cp: { lang: st.cap.lang, style: st.cap.style, pos: st.cap.pos, size: st.cap.size, on: st.cap.on } });
+    let pristine = projState(), lastSaved = pristine, hasFile = false, alive = true;
+    const saveNow = () => {
+      if (!alive || !it.path) return;
+      const now = projState(); if (now === lastSaved) return; lastSaved = now;
+      if (now === pristine) { if (hasFile) { hasFile = false; invoke("proj_clear", { path: it.path }).catch(() => {}); } return; }
+      hasFile = true; invoke("proj_save", { path: it.path, json: now }).catch(() => {});
+    };
+    const projTimer = setInterval(saveNow, 3000);
+    el.__onClose = () => { saveNow(); alive = false; clearInterval(projTimer); };
+    const sane = (d) => d && d.v === 1 && Math.abs(d.dur - dur) < 1.5 && Array.isArray(d.c) && d.c.length && d.c.every((c) => c && c.end > c.start && c.start >= 0 && c.end <= dur + 0.6 && c.speed > 0) && Array.isArray(d.o);
+    invoke("proj_load", { path: it.path }).then((txt) => {
+      if (!txt) return; let d; try { d = JSON.parse(txt); } catch (e) { return; }
+      if (!sane(d)) return;
+      st.clips = d.c; st.ov = d.o; st.trans = d.t || st.trans; st.intro = d.i || null; st.outro = d.u || null;
+      if (d.a) [st.dn, st.duck, st.fi, st.fo] = d.a; if (d.f) st.fr = d.f; st.muteOrig = !!d.m; if (d.fx) st.cfx = d.fx; if (Array.isArray(d.ch)) st.chap = d.ch;
+      if (d.cp) { st.cap.lang = d.cp.lang || st.cap.lang; st.cap.style = d.cp.style || st.cap.style; st.cap.pos = d.cp.pos || st.cap.pos; st.cap.size = d.cp.size || st.cap.size; if (d.cp.on != null) st.cap.on = d.cp.on; }
+      uid = Math.max(uid, 1 + Math.max(0, ...st.clips.map((c) => c.id || 0), ...st.ov.map((o) => o.id || 0), ...st.chap.map((c) => c.id || 0)));
+      st.sel = 0; st.selOv = null; hasFile = true; lastSaved = projState(); hist.length = 0;
+      draw(); seek(0); toast("Your earlier edits are back");
+    }).catch(() => {});
     draw(); seek(0);
     window.__editor = st;
     // started by the autopilot: apply a ready-made recipe, and when asked, export without showing anything
@@ -1223,6 +1277,6 @@
       if (rc) (async () => { await runRecipe(rc); if (opts.auto) { await go(); closeEditor(); } })();
     }
   };
-  function closeEditor() { const e = $("#editor"); if (e) { const v = $("video", e); if (v) v.pause(); e.remove(); } }
+  function closeEditor() { const e = $("#editor"); if (e) { try { e.__onClose && e.__onClose(); } catch (x) {} const v = $("video", e); if (v) v.pause(); e.remove(); } }
   window.closeEditor = closeEditor;
 })();

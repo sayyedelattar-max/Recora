@@ -646,6 +646,18 @@ async fn lib_rename(path: String, name: String) -> R<String> {
     library::rename(Path::new(&path), &name).map(|p| p.to_string_lossy().to_string()).map_err(e2s)
 }
 #[tauri::command]
+fn proj_load(path: String) -> Option<String> {
+    library::project_load(Path::new(&path))
+}
+#[tauri::command]
+fn proj_save(path: String, json: String) -> R<()> {
+    library::project_save(Path::new(&path), &json).map_err(e2s)
+}
+#[tauri::command]
+fn proj_clear(path: String) {
+    library::project_clear(Path::new(&path))
+}
+#[tauri::command]
 async fn lib_delete(path: String) -> R<()> {
     library::delete(Path::new(&path)).map_err(e2s)
 }
@@ -1014,7 +1026,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_settings, set_settings, get_phase, get_sources, source_preview, island_size, pick_zone, zone_done, list_apps, launch_app, preflight, start_recording, stop_recording, cancel_recording, toggle_pause, toggle_mute,
-            add_marker, pick_region, region_done, region_cancel, lib_list, lib_rename, lib_delete, lib_trim, lib_export, edit_export, edit_strip, edit_wave, voice_start, voice_stop, voice_level, mic_check_start, mic_check_level, mic_check_stop, edit_analyze, edit_analyze_quick, edit_plan, edit_cursor, cap_status, cap_set_dir, cap_dir, cap_download, cap_cancel, cap_run, cap_words, cap_save, edit_probe, ai_edit, ai_test, ai_models, ai_estimate, open_url, reveal,
+            add_marker, pick_region, region_done, region_cancel, lib_list, lib_rename, lib_delete, lib_trim, lib_export, edit_export, edit_strip, edit_wave, voice_start, voice_stop, voice_level, mic_check_start, mic_check_level, mic_check_stop, edit_analyze, edit_analyze_quick, edit_plan, edit_cursor, proj_load, proj_save, proj_clear, cap_status, cap_set_dir, cap_dir, cap_download, cap_cancel, cap_run, cap_words, cap_save, edit_probe, ai_edit, ai_test, ai_models, ai_estimate, open_url, reveal,
             open_file, open_folder
         ])
         .run(tauri::generate_context!())

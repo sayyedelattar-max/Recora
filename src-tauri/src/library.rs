@@ -28,6 +28,27 @@ fn work_dir(dir: &Path) -> PathBuf {
     dir.join(".recora")
 }
 
+/// Where the edits made to a recording are kept, so closing the editor never loses them.
+pub fn project_file(path: &Path) -> PathBuf {
+    let mut s = path.as_os_str().to_os_string();
+    s.push(".edit.json");
+    PathBuf::from(s)
+}
+pub fn project_load(path: &Path) -> Option<String> {
+    std::fs::read_to_string(project_file(path)).ok().filter(|t| t.trim_start().starts_with('{'))
+}
+/// Written beside the target and then moved into place, so a crash cannot leave half a file.
+pub fn project_save(path: &Path, json: &str) -> Result<()> {
+    let f = project_file(path);
+    let tmp = f.with_extension("json.tmp");
+    std::fs::write(&tmp, json)?;
+    std::fs::rename(&tmp, &f)?;
+    Ok(())
+}
+pub fn project_clear(path: &Path) {
+    let _ = std::fs::remove_file(project_file(path));
+}
+
 pub fn sidecar(path: &Path) -> PathBuf {
     let mut s = path.as_os_str().to_os_string();
     s.push(".recora.json");
@@ -181,9 +202,10 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf> {
         return Err(anyhow!("A file with that name already exists"));
     }
     std::fs::rename(path, &target)?;
-    let (a, b) = (sidecar(path), sidecar(&target));
-    if a.exists() {
-        let _ = std::fs::rename(a, b);
+    for (a, b) in [(sidecar(path), sidecar(&target)), (project_file(path), project_file(&target))] {
+        if a.exists() {
+            let _ = std::fs::rename(a, b);
+        }
     }
     Ok(target)
 }
@@ -191,6 +213,7 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf> {
 pub fn delete(path: &Path) -> Result<()> {
     trash::delete(path).map_err(|e| anyhow!("could not move to the recycle bin: {e}"))?;
     let _ = std::fs::remove_file(sidecar(path));
+    project_clear(path);
     Ok(())
 }
 
@@ -242,4 +265,28 @@ pub fn export(path: &Path, kind: &str) -> Result<PathBuf> {
     a.push(out.to_string_lossy().into());
     ffmpeg::run(&a)?;
     Ok(out)
+}
+
+#[cfg(test)]
+mod project_tests {
+    use super::*;
+
+    #[test]
+    fn edits_are_kept_beside_the_video_and_follow_a_rename() {
+        let d = std::env::temp_dir().join(format!("recora-proj-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        let v = d.join("talk.mp4");
+        std::fs::write(&v, b"x").unwrap();
+        assert!(project_load(&v).is_none());
+        project_save(&v, r#"{"v":1,"o":[]}"#).unwrap();
+        assert_eq!(project_load(&v).unwrap(), r#"{"v":1,"o":[]}"#);
+        assert!(!d.join("talk.mp4.edit.json.tmp").exists() && !d.join("talk.mp4.edit.json").with_extension("json.tmp").exists());
+        let to = rename(&v, "lesson").unwrap();
+        assert!(project_load(&to).is_some(), "the edits must move with the video");
+        assert!(project_load(&v).is_none());
+        std::fs::write(project_file(&to), "not json").unwrap();
+        assert!(project_load(&to).is_none(), "a damaged file is ignored, not trusted");
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }
