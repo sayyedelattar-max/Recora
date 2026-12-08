@@ -196,16 +196,51 @@ fn levels(samples: &[i16]) -> (Vec<f32>, f32) {
     (db, (floor + 12.0).max(-55.0))
 }
 
-/// Seconds of quiet before the first real speech (0 if speech starts within a second).
-/// Whisper's timing drifts after a long silence, so the silence is cut before listening and added back after.
-pub fn leading_silence(samples: &[i16]) -> f64 {
+/// Long quiet stretches are cut out before listening: it is faster (the time is spent only on speech), and the model
+/// no longer drifts or invents words in the silence. Returns the shorter sound and, for each kept piece, where it starts
+/// in the new sound and in the original, so that every word can be put back at its real time.
+pub fn squeeze_silence(samples: &[i16]) -> (Vec<i16>, Vec<(f64, f64)>) {
     let (db, thr) = levels(samples);
-    let need = 8;
-    let mut run = 0;
-    for (i, v) in db.iter().enumerate() {
-        if *v > thr { run += 1; if run >= need { let start = (i + 1 - need) as f64 * 0.02; return if start > 1.0 { start - 0.5 } else { 0.0 }; } } else { run = 0; }
+    const QUIET_DB: f32 = -42.0;
+    const GAP: usize = 60; // a quiet run of 1.2 s or more is shortened
+    const KEEP: usize = 12; // to 0.24 s on each side
+    let mut cuts: Vec<(usize, usize)> = Vec::new(); // frames to drop
+    let mut run_start = None;
+    for (i, v) in db.iter().chain(std::iter::once(&1000.0)).enumerate() {
+        if *v <= thr && *v < QUIET_DB { run_start.get_or_insert(i); } // loud noise or music is never treated as silence
+        else if let Some(a) = run_start.take() { if i - a >= GAP { cuts.push((a + KEEP, i - KEEP)); } }
     }
-    0.0
+    let dropped: usize = cuts.iter().map(|(a, b)| b - a).sum();
+    if (dropped as f64) * 0.02 < 3.0 || dropped * 5 > db.len() * 4 { return (samples.to_vec(), vec![(0.0, 0.0)]); } // not worth touching
+    let (mut out, mut pieces, mut pos) = (Vec::with_capacity(samples.len()), Vec::new(), 0usize);
+    for (a, b) in cuts.iter().map(|(a, b)| (a * 320, b * 320)).chain(std::iter::once((samples.len(), samples.len()))) {
+        pieces.push((out.len() as f64 / 16000.0, pos as f64 / 16000.0));
+        out.extend_from_slice(&samples[pos..a.min(samples.len())]);
+        pos = b.min(samples.len());
+    }
+    (out, pieces)
+}
+
+/// Where a time in the shortened sound lies in the original.
+pub fn unsqueeze(t: f64, pieces: &[(f64, f64)]) -> f64 {
+    let p = pieces.iter().rev().find(|p| p.0 <= t + 1e-9).copied().unwrap_or((0.0, 0.0));
+    p.1 + (t - p.0)
+}
+
+/// Does this build of the engine know the option? (An unknown option would stop it entirely.)
+fn supports(exe: &Path, flag: &str) -> bool {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> = std::sync::OnceLock::new();
+    let m = CACHE.get_or_init(Default::default);
+    let key = format!("{}|{flag}", exe.display());
+    if let Some(v) = m.lock().unwrap().get(&key) { return *v; }
+    let mut c = Command::new(exe);
+    c.arg("-h").stdin(Stdio::null());
+    if let Some(d) = exe.parent() { c.current_dir(d); }
+    #[cfg(windows)]
+    c.creation_flags(0x0800_0000);
+    let ok = c.output().map(|o| String::from_utf8_lossy(&o.stdout).contains(flag) || String::from_utf8_lossy(&o.stderr).contains(flag)).unwrap_or(false);
+    m.lock().unwrap().insert(key, ok);
+    ok
 }
 
 /// A word that Whisper stretched over a pause is pulled in to where the sound really is.
@@ -234,7 +269,8 @@ fn write_wav(p: &Path, s: &[i16]) -> Result<()> {
     Ok(())
 }
 
-pub fn transcribe(src: &Path, model_file: &Path, lang: &str, progress: &dyn Fn(u32)) -> Result<Vec<Word>> {
+/// `latin`: with Arabic, let English words be written in English letters. Off by default, so Arabic stays in Arabic letters.
+pub fn transcribe(src: &Path, model_file: &Path, lang: &str, latin: bool, progress: &dyn Fn(u32)) -> Result<Vec<Word>> {
     let exe = engine().ok_or_else(|| anyhow!("The captions engine is missing from this installation."))?;
     if !model_file.exists() {
         return Err(anyhow!("Download the language model first."));
@@ -247,15 +283,18 @@ pub fn transcribe(src: &Path, model_file: &Path, lang: &str, progress: &dyn Fn(u
     ffmpeg::run(&[std::ffi::OsString::from("-i"), src.into(), "-vn".into(), "-ac".into(), "1".into(), "-ar".into(), "16000".into(), "-af".into(), "highpass=f=80,lowpass=f=7600,dynaudnorm=f=150:g=15".into(), "-c:a".into(), "pcm_s16le".into(), wav.clone().into()])
         .map_err(|_| anyhow!("This recording has no sound to turn into captions."))?;
     let samples = read_wav(&wav);
-    let lead = leading_silence(&samples);
-    let heard = if lead > 0.0 { samples[((lead * 16000.0) as usize).min(samples.len())..].to_vec() } else { samples.clone() };
-    if lead > 0.0 { write_wav(&wav, &heard)?; }
+    let (heard, pieces) = squeeze_silence(&samples);
+    if pieces.len() > 1 { write_wav(&wav, &heard)?; }
     let base = tmp.join("out");
     let threads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(4).saturating_sub(1).clamp(2, 8);
     let mut c = Command::new(&exe);
     c.arg("-m").arg(model_file).arg("-f").arg(&wav).arg("-l").arg(lang).args(["-ml", "1", "-sow", "-oj", "-pp", "-nth", "0.6", "-sns", "-t"]).arg(threads.to_string()).arg("-of").arg(&base);
     // a short hint in the language helps punctuation and mixed-in English terms
+    if supports(&exe, "--flash-attn") || supports(&exe, "-fa") { c.arg("-fa"); }
+    let arabic_only = lang == "ar" && !latin && supports(&exe, "--suppress-regex");
+    if arabic_only { c.args(["--suppress-regex", ".*[A-Za-z].*"]); }
     match lang {
+        "ar" if arabic_only => { c.arg("--prompt").arg("مرحباً بكم، في هذا الفيديو نشرح الخطوات واحدة تلو الأخرى بكل وضوح."); }
         "ar" => { c.arg("--prompt").arg("مرحباً بكم، في هذا الفيديو نشرح خطوة بخطوة، مع بعض المصطلحات التقنية مثل Windows وGitHub."); }
         "en" => { c.arg("--prompt").arg("Hello, and welcome. In this video we go through it step by step."); }
         _ => {}
@@ -308,7 +347,7 @@ pub fn transcribe(src: &Path, model_file: &Path, lang: &str, progress: &dyn Fn(u
     }
     let mut words = parse_words(&json.map_err(|_| anyhow!("The captions engine produced no result."))?)?;
     tighten(&mut words, &heard);
-    for w in words.iter_mut() { w.s += lead; w.e += lead; }
+    if pieces.len() > 1 { for w in words.iter_mut() { w.s = unsqueeze(w.s, &pieces); w.e = unsqueeze(w.e, &pieces).max(w.s + 0.02); } }
     progress(100);
     Ok(words)
 }
@@ -322,13 +361,24 @@ mod tests {
     }
 
     #[test]
-    fn finds_where_speech_really_starts() {
-        let mut s: Vec<i16> = (0..16000 * 6).map(|i| ((i * 7 % 13) as i16 - 6) * 3).collect(); // faint hiss
-        s.extend(tone(3.0, 0.3));
-        let lead = leading_silence(&s);
-        assert!((lead - 5.5).abs() < 0.2, "lead {lead}");
-        let short: Vec<i16> = tone(2.0, 0.3);
-        assert_eq!(leading_silence(&short), 0.0);
+    fn long_silences_are_cut_and_words_go_back_to_their_real_time() {
+        let hiss = |secs: f64| -> Vec<i16> { (0..(secs * 16000.0) as usize).map(|i| ((i * 7 % 13) as i16 - 6) * 3).collect() };
+        let mut s = hiss(6.0);
+        s.extend(tone(3.0, 0.3)); // speech 6..9
+        s.extend(hiss(10.0));
+        s.extend(tone(2.0, 0.3)); // speech 19..21
+        let (short, pieces) = squeeze_silence(&s);
+        let secs = short.len() as f64 / 16000.0;
+        assert!(secs < 8.5 && secs > 5.5, "shortened to {secs}");
+        // the second burst of speech starts after about 0.24 + 3 + 0.24 + 0.24 s in the short sound
+        let t_new = 0.24 + 3.0 + 0.24 + 0.24 + 0.5;
+        let back = unsqueeze(t_new, &pieces);
+        assert!((back - 19.5).abs() < 0.35, "mapped to {back}");
+        assert!((unsqueeze(0.24 + 1.0, &pieces) - 7.0).abs() < 0.35);
+        // nothing worth cutting: left exactly as it was
+        let (same, p) = squeeze_silence(&tone(4.0, 0.3));
+        assert_eq!(same.len(), 64000);
+        assert_eq!(p.len(), 1);
     }
 
     #[test]
@@ -405,6 +455,8 @@ mod tests {
         std::fs::write(
             &fake,
             r#"#!/bin/bash
+if [ "$1" = "-h" ]; then echo "  -sr REGEX, --suppress-regex REGEX"; echo "  -fa, --flash-attn"; exit 0; fi
+echo "$@" >> "$(dirname "$0")/args.log"
 while [ $# -gt 0 ]; do case "$1" in -f) f="$2"; shift;; -of) o="$2"; shift;; -l) l="$2"; shift;; esac; shift; done
 # the extracted audio must be 16 kHz mono
 info=$(ffprobe -v error -show_entries stream=sample_rate,channels -of csv=p=0 "$f" 2>/dev/null || ffmpeg -hide_banner -i "$f" 2>&1 | grep -o "16000 Hz, mono")
@@ -422,11 +474,19 @@ printf '{"transcription":[{"offsets":{"from":200,"to":700},"text":" hello"},{"of
         let model = d.join("m.bin");
         std::fs::write(&model, b"x").unwrap();
         let seen = std::sync::Mutex::new(Vec::new());
-        let w = transcribe(&src, &model, "ar", &|p| seen.lock().unwrap().push(p)).unwrap();
+        let w = transcribe(&src, &model, "ar", false, &|p| seen.lock().unwrap().push(p)).unwrap();
         assert_eq!(w.iter().map(|x| x.w.as_str()).collect::<Vec<_>>(), vec!["hello", "world"]);
         let seen = seen.lock().unwrap();
         assert!(seen.contains(&10) && seen.contains(&70) && *seen.last().unwrap() == 100, "{seen:?}");
-        assert!(transcribe(&src, &d.join("missing.bin"), "ar", &|_| {}).is_err());
+        assert!(transcribe(&src, &d.join("missing.bin"), "ar", false, &|_| {}).is_err());
+        let log = std::fs::read_to_string(d.join("args.log")).unwrap();
+        assert!(log.contains("--suppress-regex") && log.contains("-fa"), "Arabic must stay in Arabic letters: {log}");
+        std::fs::remove_file(d.join("args.log")).unwrap();
+        transcribe(&src, &model, "ar", true, &|_| {}).unwrap();
+        let log = std::fs::read_to_string(d.join("args.log")).unwrap();
+        assert!(!log.contains("--suppress-regex"), "English letters were asked for: {log}");
+        transcribe(&src, &model, "en", false, &|_| {}).unwrap();
+        assert!(!std::fs::read_to_string(d.join("args.log")).unwrap().lines().last().unwrap().contains("--suppress-regex"));
         std::env::remove_var("RECORA_WHISPER");
         let _ = std::fs::remove_dir_all(&d);
     }

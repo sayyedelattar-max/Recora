@@ -839,11 +839,11 @@ fn cap_cancel() {
 }
 
 #[tauri::command]
-async fn cap_run(app: AppHandle, state: State<'_, AppState>, path: String, model: String, lang: String) -> R<Vec<captions::Word>> {
+async fn cap_run(app: AppHandle, state: State<'_, AppState>, path: String, model: String, lang: String, latin: Option<bool>) -> R<Vec<captions::Word>> {
     let mp = captions::model_path(&models_dir(&state), &model);
     tauri::async_runtime::spawn_blocking(move || {
         let a = app.clone();
-        let words = captions::transcribe(Path::new(&path), &mp, &lang, &move |p| {
+        let words = captions::transcribe(Path::new(&path), &mp, &lang, latin.unwrap_or(false), &move |p| {
             let _ = a.emit("cap:prog", p);
         })
         .map_err(e2s)?;

@@ -858,7 +858,9 @@
         const folder = `<div class="row2" style="margin-top:10px"><span class="muted" dir="ltr" title="${esc(c.status.dir)}">${esc(sd(c.status.dir))}</span><span><button class="btn sm" id="mdir-pick">Change…</button> <button class="btn sm" id="mdir-open">Open</button></span></div><p class="ai-note" style="margin:4px 0 0">Models are kept here. Point to a folder that already has them and they are used as they are.</p>`;
         return `<div class="label sm">Captions from your voice</div><div class="card"><p class="ai-note" style="margin:0 0 8px">Works on this computer. Nothing is uploaded.</p><div class="mdls">${mods}</div>
           <div class="row2"><span>Language</span><div class="seg fit" id="cap-lang">${CAP_LANGS.map(([k, n]) => `<button data-l="${k}" class="${c.lang === k ? "on" : ""}">${n}</button>`).join("")}</div></div>
-          <button class="btn primary" id="cap-go" style="width:100%;margin-top:8px">${m && m.have ? "Create captions" : "Download and create captions"}</button>${err}${folder}</div>`;
+          ${c.lang === "ar" ? `<div class="row2"><span>English words are written</span><div class="seg fit" id="cap-lat"><button data-v="0" class="${c.latin ? "" : "on"}">In Arabic</button><button data-v="1" class="${c.latin ? "on" : ""}">In English</button></div></div>` : ""}
+          <p class="ai-note" style="margin:8px 0 0">${capEstimate(c.model)}</p>
+          <button class="btn primary" id="cap-go" style="width:100%;margin-top:6px">${m && m.have ? "Create captions" : "Download and create captions"}</button>${err}${folder}</div>`;
       }
       const lines = capTl(), n = c.words.length;
       const sel = c.sel ? [Math.min(c.sel[0], c.sel[1]), Math.max(c.sel[0], c.sel[1])] : null;
@@ -873,10 +875,18 @@
         <p class="ai-note">${lines.length} lines on the timeline. Words are checked by ear, so read them once before you publish.</p>`;
     }
     const CAP_LANGS = [["ar", "العربية"], ["en", "English"], ["auto", "Auto"]];
+    // How long it will take: measured on this computer after the first run, a rough guess before that.
+    const RTF0 = { fast: 0.12, balanced: 0.3, best: 0.7, max: 1.6 };
+    function capEstimate(model) {
+      let r = NaN; try { r = parseFloat(localStorage.getItem("recora.rtf." + model)); } catch (e) {}
+      const known = r > 0, f = known ? r : RTF0[model] || 0.7, sec = dur * f, txt = sec < 50 ? "under a minute" : "about " + Math.round(sec / 60) + " min";
+      return `Takes ${txt} for this recording${known ? " on this computer" : " (a first guess; it will learn your computer)"}. Long silences are skipped.`;
+    }
     function capSave() { invoke("cap_save", { path: it.path, words: st.cap.words, lang: st.cap.lang, model: st.cap.model }).catch(() => {}); }
     function wireCaps() {
       const c = st.cap, q = (x) => $(x, side);
       $$("[data-mdl]", side).forEach((b) => (b.onclick = () => { c.model = b.dataset.mdl; drawSide(); }));
+      const lt = q("#cap-lat"); if (lt) $$("button", lt).forEach((b) => (b.onclick = () => { c.latin = b.dataset.v === "1"; drawSide(); }));
       const lg = q("#cap-lang"); if (lg) $$("button", lg).forEach((b) => (b.onclick = () => { c.lang = b.dataset.l; drawSide(); }));
       const seg = (id, key, num) => { const e = q(id); if (e) $$("button", e).forEach((b) => (b.onclick = () => { c[key] = num ? +b.dataset.k : b.dataset.k; drawSide(); paint(); })); };
       seg("#cap-st", "style"); seg("#cap-ps", "pos"); seg("#cap-sz", "size", true);
@@ -897,7 +907,8 @@
         try {
           if (!m.have) { c.busy = "dl"; c.prog = 0; drawSide(); await invoke("cap_download", { id: c.model }); m.have = true; }
           c.busy = "run"; c.prog = 0; drawSide();
-          const w = await invoke("cap_run", { path: it.path, model: c.model, lang: c.lang });
+          const t0 = Date.now(); const w = await invoke("cap_run", { path: it.path, model: c.model, lang: c.lang, latin: !!c.latin });
+          try { const r = (Date.now() - t0) / 1000 / Math.max(dur, 1); if (r > 0.01) localStorage.setItem("recora.rtf." + c.model, String(r)); } catch (e) {}
           c.words = w || []; if (!c.words.length) c.err = "No speech was found in this recording.";
         } catch (e) { c.err = String(e); }
         c.busy = ""; c.status = null; draw();
