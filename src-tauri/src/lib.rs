@@ -876,8 +876,14 @@ fn cap_save(path: String, words: Vec<captions::Word>, lang: String, model: Strin
 }
 
 #[tauri::command]
-fn camera_list() -> Vec<String> {
-    camera::list()
+fn camera_list(state: tauri::State<AppState>) -> Vec<String> {
+    let dir = PathBuf::from(state.settings.lock().out_dir.clone());
+    let (names, raw) = camera::list_with_raw();
+    if dir.exists() {
+        diag::init(&dir);
+        diag::log(&format!("camera list: {} found {:?}\n{}", names.len(), names, raw.chars().take(2000).collect::<String>()));
+    }
+    names
 }
 
 /// One still picture from a camera (saved in the temp folder) so the person can check it before recording.

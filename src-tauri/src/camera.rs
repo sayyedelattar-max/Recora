@@ -47,15 +47,37 @@ pub fn parse_devices(text: &str) -> Vec<String> {
     out
 }
 
-pub fn list() -> Vec<String> {
+/// Looser reading for layouts the strict one does not know: every quoted name that is not an "alternative name" and not marked audio.
+pub fn parse_devices_loose(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for line in text.lines() {
+        let l = line.to_lowercase();
+        if l.contains("alternative name") || l.contains("(audio)") || l.contains("audio devices") || !l.contains("dshow") {
+            continue;
+        }
+        let q: Vec<&str> = line.split('"').collect();
+        if q.len() >= 3 && !q[1].trim().is_empty() && !l.contains("could not") && !l.contains("error") && !out.contains(&q[1].trim().to_string()) {
+            out.push(q[1].trim().to_string());
+        }
+    }
+    out
+}
+
+/// Camera names, and the raw ffmpeg text they came from (kept in the log so a missing camera can be diagnosed).
+pub fn list_with_raw() -> (Vec<String>, String) {
     if !cfg!(windows) {
-        return Vec::new();
+        return (Vec::new(), String::new());
     }
     let o = ffmpeg::cmd().args(["-hide_banner", "-list_devices", "true", "-f", "dshow", "-i", "dummy"]).output();
-    match o {
-        Ok(o) => parse_devices(&String::from_utf8_lossy(&o.stderr)),
-        Err(_) => Vec::new(),
+    let raw = match o {
+        Ok(o) => String::from_utf8_lossy(&o.stderr).to_string(),
+        Err(e) => format!("could not run ffmpeg: {e}"),
+    };
+    let mut names = parse_devices(&raw);
+    if names.is_empty() {
+        names = parse_devices_loose(&raw);
     }
+    (names, raw)
 }
 
 /// One picture from the camera, so the person can see it works and who is in the frame (cameras cannot be shared, so no live preview).
@@ -146,6 +168,12 @@ mod tests {
         let old = "[dshow @ 0x1] DirectShow video devices\n[dshow @ 0x1]  \"Logitech C920\"\n[dshow @ 0x1]     Alternative name \"@device_pnp\"\n[dshow @ 0x1] DirectShow audio devices\n[dshow @ 0x1]  \"Mic\"\n";
         assert_eq!(parse_devices(old), vec!["Logitech C920".to_string()]);
         assert!(parse_devices("nothing here").is_empty());
+    }
+
+    #[test]
+    fn loose_reading_finds_names_in_an_unknown_layout() {
+        let t = "[dshow @ 0x1] \"USB2.0 HD UVC WebCam\"\n[dshow @ 0x1]   Alternative name \"@device_pnp_x\"\n[dshow @ 0x1] \"Microphone\" (audio)\n";
+        assert_eq!(parse_devices_loose(t), vec!["USB2.0 HD UVC WebCam".to_string()]);
     }
 
     #[test]

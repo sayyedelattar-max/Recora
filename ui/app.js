@@ -110,7 +110,7 @@
     if (SRC.platform !== "windows") return "";
     if (CAMS === null) { invoke("camera_list").then((l) => { CAMS = l || []; if (page === "record") renderRecord(); }).catch(() => { CAMS = []; }); return ""; }
     const sel = CAMS.length ? `<select id="cam-dev" style="margin-top:6px;max-width:300px">${CAMS.map((m) => `<option ${S.camera_device === m ? "selected" : ""}>${esc(m)}</option>`).join("")}</select> <button class="btn sm" id="cam-test" style="margin-top:6px">Test</button><img id="cam-img" alt="" style="display:none;margin-top:8px;max-width:220px;border-radius:10px">` : "";
-    const sub = CAMS.length ? "Recorded as its own layer you can move, resize or hide in the editor." : "No camera found.";
+    const sub = CAMS.length ? "Recorded as its own layer you can move, resize or hide in the editor." : `No camera found. <a class="lnk" id="cam-again">Check again</a><br>In Windows: Settings › Privacy & security › Camera, turn on “Let desktop apps access your camera”, and close any app using the camera.`;
     return row("camera", "Camera", sub, "camera", S.camera ? sel : "", "#34c759");
   };
   async function toggleCam() {
@@ -190,6 +190,7 @@
     const pa = $("#pick-app", root); if (pa) pa.onclick = openAppPicker;
     const mon = $("#mon", root); if (mon) mon.onchange = () => set("monitor", +mon.value);
     const md = $("#mic-dev", root); if (md) md.onchange = async () => { await set("mic_device", md.value, false); if (micOn) { micOn = false; clearInterval(micTimer); await invoke("mic_check_stop").catch(() => {}); syncMicCheck(); } };
+    const ca = $("#cam-again", root); if (ca) ca.onclick = (e) => { e.stopPropagation(); CAMS = null; renderRecord(); };
     const cd = $("#cam-dev", root); if (cd) cd.onchange = () => set("camera_device", cd.value, false);
     const ct = $("#cam-test", root); if (ct) ct.onclick = async () => {
       ct.disabled = true; ct.textContent = "Checking…";
