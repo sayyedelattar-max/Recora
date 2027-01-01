@@ -1,6 +1,7 @@
 (() => {
   const { T, icon: I, $, $$, esc, invoke, listen, fileUrl, fmt, size, applyTheme, toast } = R;
   let S = null;
+  let CAMS = null; // camera names (Windows); null until asked
   let SRC = { monitors: [], windows: [], mics: [], platform: "" };
   let phase = "idle";
   let lib = [];
@@ -105,6 +106,21 @@
     const aud = [S.mic && "your voice", S.system_audio && "system sound"].filter(Boolean);
     return aud.length ? "With " + aud.join(" and ") + "." : "Without sound.";
   }
+  const camHtml = () => {
+    if (SRC.platform !== "windows") return "";
+    if (CAMS === null) { invoke("camera_list").then((l) => { CAMS = l || []; if (page === "record") renderRecord(); }).catch(() => { CAMS = []; }); return ""; }
+    const sel = CAMS.length ? `<select id="cam-dev" style="margin-top:6px;max-width:300px">${CAMS.map((m) => `<option ${S.camera_device === m ? "selected" : ""}>${esc(m)}</option>`).join("")}</select> <button class="btn sm" id="cam-test" style="margin-top:6px">Test</button><img id="cam-img" alt="" style="display:none;margin-top:8px;max-width:220px;border-radius:10px">` : "";
+    const sub = CAMS.length ? "Recorded as its own layer you can move, resize or hide in the editor." : "No camera found.";
+    return row("camera", "Camera", sub, "camera", S.camera ? sel : "", "#34c759");
+  };
+  async function toggleCam() {
+    if (!S.camera) {
+      if (CAMS === null || !CAMS.length) { try { CAMS = await invoke("camera_list"); } catch (e) { CAMS = []; } }
+      if (!CAMS.length) { toast("No camera was found on this computer", true); return renderRecord(); }
+      if (!CAMS.includes(S.camera_device)) await set("camera_device", CAMS[0], false);
+    }
+    set("camera", !S.camera);
+  }
   function renderRecord() {
     const mics = SRC.mics.length > 1 ? `<select id="mic-dev" style="margin-top:6px;max-width:300px"><option value="">Default microphone</option>${SRC.mics.map((m) => `<option ${S.mic_device === m ? "selected" : ""}>${esc(m)}</option>`).join("")}</select>` : "";
     const drmApp = S.source_kind === "window" && isDrm(S.window_title);
@@ -123,6 +139,7 @@
       </div>
       <div class="label">Picture</div>
       <div class="group">
+        ${camHtml()}
         ${row("cursor", "Show the cursor", "", "show_cursor", "", "#8e8e93")}
         ${segRow("Quality", "quality", [["standard", "Standard"], ["high", "High"], ["max", "Max"]])}
         ${segRow("Frame rate", "fps", [[30, "30"], [60, "60"]])}
@@ -165,7 +182,7 @@
   document.addEventListener("visibilitychange", () => syncMicCheck());
   function wireRecord() {
     const root = $("#p-record");
-    $$("[data-sw]", root).forEach((b) => (b.onclick = () => set(b.dataset.sw, !S[b.dataset.sw])));
+    $$("[data-sw]", root).forEach((b) => (b.onclick = () => (b.dataset.sw === "camera" ? toggleCam() : set(b.dataset.sw, !S[b.dataset.sw]))));
     $$("[data-seg]", root).forEach((g) => $$("button", g).forEach((b) => (b.onclick = () => {
       const k = g.dataset.seg; let v = b.dataset.v; if (["fps", "countdown"].includes(k)) v = +v;
       set(k, v);
@@ -173,6 +190,13 @@
     const pa = $("#pick-app", root); if (pa) pa.onclick = openAppPicker;
     const mon = $("#mon", root); if (mon) mon.onchange = () => set("monitor", +mon.value);
     const md = $("#mic-dev", root); if (md) md.onchange = async () => { await set("mic_device", md.value, false); if (micOn) { micOn = false; clearInterval(micTimer); await invoke("mic_check_stop").catch(() => {}); syncMicCheck(); } };
+    const cd = $("#cam-dev", root); if (cd) cd.onchange = () => set("camera_device", cd.value, false);
+    const ct = $("#cam-test", root); if (ct) ct.onclick = async () => {
+      ct.disabled = true; ct.textContent = "Checking…";
+      try { const f = await invoke("camera_test", { name: S.camera_device }); const im = $("#cam-img", root); im.src = fileUrl(f) + "?" + Date.now(); im.style.display = "block"; }
+      catch (e) { toast("The camera gave no picture. It may be in use by another app.", true); }
+      ct.disabled = false; ct.textContent = "Test";
+    };
     const dr = $("#draw-region", root); if (dr) dr.onclick = () => invoke("pick_region").catch((e) => toast(e, true));
     $("#pick-blur", root).onclick = openBlurPicker;
     $("#blur-flip", root).onclick = (e) => { e.stopPropagation(); set("blur_apps_on", !S.blur_apps_on); toast(S.blur_apps_on ? "Chat apps will be blurred" : "Chat apps will be recorded as they are"); };

@@ -195,6 +195,8 @@ pub struct Session {
     /// sound devices opened during the countdown so they are already running when the picture starts
     warm: Option<audio::AudioRec>,
     cursor_log: Vec<[f32; 4]>,
+    camera: Option<crate::camera::CamRec>,
+    screen_epoch: f64,
 }
 
 impl Session {
@@ -214,6 +216,8 @@ impl Session {
             cursor: None,
             warm: None,
             cursor_log: vec![],
+            camera: None,
+            screen_epoch: 0.0,
         })
     }
 
@@ -284,8 +288,19 @@ impl Session {
                 return Err(e);
             }
         };
+        if n == 0 {
+            self.screen_epoch = crate::camera::now_epoch();
+        }
         self.active = Some(Active { cap, audio, t_start, video });
         Ok(())
+    }
+
+    pub fn attach_camera(&mut self, c: crate::camera::CamRec) {
+        self.camera = Some(c);
+    }
+
+    pub fn camera_alive(&mut self) -> bool {
+        self.camera.as_mut().map(|c| c.alive()).unwrap_or(false)
     }
 
     /// Seconds recorded so far (pauses excluded).
@@ -376,11 +391,29 @@ impl Session {
         report.notes.extend(self.notes.clone());
         report.markers = self.markers.clone();
         report.cursor = std::mem::take(&mut self.cursor_log);
+        if let Some(cam) = self.camera.take() {
+            let paused = self.segs.len() > 1;
+            match cam.stop() {
+                Some(file) if !paused => {
+                    let first = crate::camera::first_frame_epoch(&file);
+                    let dest = out.with_extension("camera.mp4");
+                    match (first, crate::camera::to_mp4(&file, &dest)) {
+                        (Some(t), Ok(())) => report.camera = Some((dest, crate::camera::offset(t, self.screen_epoch))),
+                        _ => report.notes.push("The camera picture was recorded but could not be lined up with the screen.".into()),
+                    }
+                }
+                Some(_) => report.notes.push("The camera was not kept because the recording was paused (its timing would no longer match).".into()),
+                None => report.notes.push("The camera gave no picture.".into()),
+            }
+        }
         let _ = std::fs::remove_dir_all(&self.dir);
         Ok(report)
     }
 
     pub fn discard(mut self) {
+        if let Some(c) = self.camera.take() {
+            let _ = c.stop();
+        }
         if let Some(w) = self.warm.take() {
             let _ = w.stop();
         }
@@ -421,6 +454,25 @@ mod tests {
         // the synthetic source starts with a short burst of frames, so it can run slightly long; it must never be short
         assert!(rep.duration >= rep.wall - 0.5 && rep.duration < rep.wall + 1.8, "duration {} vs wall {}", rep.duration, rep.wall);
         assert_eq!(rep.markers.len(), 1);
+    }
+
+    #[test]
+    fn a_camera_track_is_kept_beside_the_recording_with_its_offset() {
+        let dir = std::env::temp_dir().join("recora_t_cam");
+        let _ = std::fs::remove_dir_all(&dir);
+        let out = std::env::temp_dir().join("recora_t_cam_out.mp4");
+        let _ = std::fs::remove_file(&out.with_extension("camera.mp4"));
+        let mut s = Session::new(dir.clone(), spec(), None).unwrap();
+        let input: Vec<String> = ["-re", "-use_wallclock_as_timestamps", "1", "-f", "lavfi", "-i", "testsrc=size=320x240:rate=15"].iter().map(|x| x.to_string()).collect();
+        s.attach_camera(crate::camera::CamRec::start_with(&input, dir.join("camera.mkv"), "setpts=RTCTIME/(TB*1000000)").unwrap());
+        std::thread::sleep(Duration::from_millis(700));
+        s.start_segment().unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        let rep = s.finish(&out).unwrap();
+        let (f, off) = rep.camera.expect("camera kept");
+        assert!(f.exists() && f.to_string_lossy().ends_with(".camera.mp4"));
+        // the camera began about 0.7 s before the screen, so it sits at a negative offset
+        assert!(off < -0.2 && off > -1.6, "offset {off}");
     }
 
     #[test]

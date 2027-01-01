@@ -1,4 +1,5 @@
 mod apps;
+mod camera;
 mod captions;
 mod shapes;
 mod diag;
@@ -269,6 +270,12 @@ fn do_start(app: &AppHandle) -> R<()> {
         Err(e) => return fail(app, e2s(e)),
     };
     stop_mic_check(app);
+    if s.camera && !s.camera_device.is_empty() {
+        match camera::CamRec::start(&s.camera_device, session.dir.join("camera.mkv")) {
+            Ok(c) => session.attach_camera(c),
+            Err(e) => diag::log(&format!("camera: {e}")),
+        }
+    }
     session.warm_audio(); // microphone and speakers start listening while the countdown runs
     for n in (1..=s.countdown).rev() {
         let _ = app.emit("rec:countdown", n);
@@ -290,6 +297,10 @@ fn do_start(app: &AppHandle) -> R<()> {
             }
         }
         diag::log(&format!("audio: waited {} ms for the microphone before starting the picture (ready={})", t0.elapsed().as_millis(), session.mic_ready()));
+    }
+    if s.camera && !session.camera_alive() {
+        // camera busy (another app) or unplugged: the recording goes on without it, and the person is told
+        session.notes.push("The camera could not be opened (it may be in use by another app), so only the screen was recorded.".into());
     }
     if let Err(e) = session.start_segment() {
         session.discard();
@@ -385,7 +396,7 @@ fn do_stop(app: &AppHandle) -> R<()> {
         };
         match result {
             Ok(rep) => {
-                library::write_meta(Path::new(&rep.path), &rep.markers, &rep.cursor);
+                library::write_meta(Path::new(&rep.path), &rep.markers, &rep.cursor, rep.camera.as_ref().map(|(f, o)| (f.as_path(), *o)));
                 let _ = app2.emit("rec:done", &rep);
             }
             Err(e) => {
@@ -865,6 +876,25 @@ fn cap_save(path: String, words: Vec<captions::Word>, lang: String, model: Strin
 }
 
 #[tauri::command]
+fn camera_list() -> Vec<String> {
+    camera::list()
+}
+
+/// One still picture from a camera (saved in the temp folder) so the person can check it before recording.
+#[tauri::command]
+fn camera_test(name: String) -> Result<String, String> {
+    let out = std::env::temp_dir().join("recora-camera-test.jpg");
+    camera::snapshot(&name, &out).map_err(e2s)?;
+    Ok(out.to_string_lossy().to_string())
+}
+
+/// The camera track saved with a recording: file and seconds on the recording's timeline where it starts.
+#[tauri::command]
+fn edit_camera(path: String) -> Option<(String, f64)> {
+    library::read_camera(Path::new(&path))
+}
+
+#[tauri::command]
 fn edit_cursor(path: String) -> Vec<[f32; 4]> {
     library::read_cursor(Path::new(&path))
 }
@@ -1026,7 +1056,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_settings, set_settings, get_phase, get_sources, source_preview, island_size, pick_zone, zone_done, list_apps, launch_app, preflight, start_recording, stop_recording, cancel_recording, toggle_pause, toggle_mute,
-            add_marker, pick_region, region_done, region_cancel, lib_list, lib_rename, lib_delete, lib_trim, lib_export, edit_export, edit_strip, edit_wave, voice_start, voice_stop, voice_level, mic_check_start, mic_check_level, mic_check_stop, edit_analyze, edit_analyze_quick, edit_plan, edit_cursor, proj_load, proj_save, proj_clear, cap_status, cap_set_dir, cap_dir, cap_download, cap_cancel, cap_run, cap_words, cap_save, edit_probe, ai_edit, ai_test, ai_models, ai_estimate, open_url, reveal,
+            add_marker, pick_region, region_done, region_cancel, lib_list, lib_rename, lib_delete, lib_trim, lib_export, edit_export, edit_strip, edit_wave, voice_start, voice_stop, voice_level, mic_check_start, mic_check_level, mic_check_stop, edit_analyze, edit_analyze_quick, edit_plan, edit_cursor, edit_camera, camera_list, camera_test, proj_load, proj_save, proj_clear, cap_status, cap_set_dir, cap_dir, cap_download, cap_cancel, cap_run, cap_words, cap_save, edit_probe, ai_edit, ai_test, ai_models, ai_estimate, open_url, reveal,
             open_file, open_folder
         ])
         .run(tauri::generate_context!())

@@ -42,6 +42,9 @@ pub struct Settings {
     pub mic: bool,
     pub mic_device: String,
     pub system_audio: bool,
+    /// record the camera as its own track beside the screen
+    pub camera: bool,
+    pub camera_device: String,
     pub theme: String, // system | light | dark
     pub hotkey_toggle: String,
     pub hotkey_pause: String,
@@ -87,6 +90,8 @@ impl Default for Settings {
             mic: true,
             mic_device: String::new(),
             system_audio: true,
+            camera: false,
+            camera_device: String::new(),
             theme: "system".into(),
             hotkey_toggle: "F9".into(),
             hotkey_pause: "F10".into(),

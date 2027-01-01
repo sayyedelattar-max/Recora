@@ -15,6 +15,9 @@ pub struct Report {
     /// mouse path and clicks: [seconds, x, y, buttons], x and y as shares of the recorded area
     #[serde(skip)]
     pub cursor: Vec<[f32; 4]>,
+    /// camera file kept beside the recording and where it sits on the recording's timeline
+    #[serde(skip)]
+    pub camera: Option<(PathBuf, f64)>,
 }
 
 /// Longest late start of the picture, and longest still ending, that are absorbed without re-encoding.
@@ -119,5 +122,5 @@ pub fn finalize(segs: &[Seg], dir: &Path, out: &Path) -> Result<Report> {
     if duration < wall * 0.96 - 0.5 {
         notes.push(format!("The saved video is {duration:.0} s but {wall:.0} s were recorded. Please press Details and send the log so this can be fixed."));
     }
-    Ok(Report { path: out.to_string_lossy().into(), duration, wall, notes, markers: vec![], cursor: vec![] })
+    Ok(Report { path: out.to_string_lossy().into(), duration, wall, notes, markers: vec![], cursor: vec![], camera: None })
 }

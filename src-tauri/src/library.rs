@@ -63,14 +63,28 @@ fn save_sidecar(path: &Path, m: serde_json::Map<String, serde_json::Value>) {
     let _ = std::fs::write(sidecar(path), serde_json::Value::Object(m).to_string());
 }
 
-pub fn write_meta(path: &Path, markers: &[f64], cursor: &[[f32; 4]]) {
-    if markers.is_empty() && cursor.len() < 2 {
+pub fn write_meta(path: &Path, markers: &[f64], cursor: &[[f32; 4]], camera: Option<(&Path, f64)>) {
+    if markers.is_empty() && cursor.len() < 2 && camera.is_none() {
         return;
     }
     let mut m = load_sidecar(path);
+    if let Some((f, off)) = camera {
+        m.insert("camera".into(), serde_json::json!({ "file": f.to_string_lossy(), "offset": off }));
+    }
     m.insert("markers".into(), serde_json::json!(markers));
     m.insert("cursor".into(), serde_json::json!(cursor));
     save_sidecar(path, m);
+}
+
+/// The camera track saved with a recording, if its file is still there: (file, offset in seconds).
+pub fn read_camera(path: &Path) -> Option<(String, f64)> {
+    let m = load_sidecar(path);
+    let c = m.get("camera")?;
+    let f = c.get("file")?.as_str()?.to_string();
+    if !Path::new(&f).exists() {
+        return None;
+    }
+    Some((f, c.get("offset").and_then(|v| v.as_f64()).unwrap_or(0.0)))
 }
 
 /// Captions are kept with the recording so they are not worked out twice.
@@ -113,7 +127,7 @@ pub fn list(dir: &Path) -> Vec<Item> {
         for e in rd.flatten() {
             let p = e.path();
             let ext = p.extension().map(|x| x.to_string_lossy().to_lowercase()).unwrap_or_default();
-            if !p.is_file() || !EXTS.contains(&ext.as_str()) {
+            if !p.is_file() || !EXTS.contains(&ext.as_str()) || p.to_string_lossy().to_lowercase().ends_with(".camera.mp4") {
                 continue;
             }
             if let Ok(m) = e.metadata() {
@@ -211,7 +225,11 @@ pub fn rename(path: &Path, new_name: &str) -> Result<PathBuf> {
 }
 
 pub fn delete(path: &Path) -> Result<()> {
+    let cam = read_camera(path);
     trash::delete(path).map_err(|e| anyhow!("could not move to the recycle bin: {e}"))?;
+    if let Some((f, _)) = cam {
+        let _ = std::fs::remove_file(f);
+    }
     let _ = std::fs::remove_file(sidecar(path));
     project_clear(path);
     Ok(())
